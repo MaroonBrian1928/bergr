@@ -14,6 +14,20 @@ final class NotificationRouter {
         didSet { if let focused { Self.clearDelivered(host: focused.host, address: focused.address) } }
     }
 
+    /// Removes this machine's delivered alerts for terminals that no longer exist.
+    static func clearGone(host: UUID, live: Set<String>) {
+        Task { @MainActor in
+            let center = UNUserNotificationCenter.current()
+            let ids = await center.deliveredNotifications().filter {
+                let info = $0.request.content.userInfo
+                guard let target = NotificationDelegate.target(info) ?? PushRegistration.shared.target(info),
+                      target.host == host, target.address != AnswerCategory.healthAddress else { return false }
+                return !live.contains(target.address)
+            }.map(\.request.identifier)
+            if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }
+        }
+    }
+
     static func clearDelivered(host: UUID, address: String) {
         Task { @MainActor in
             let center = UNUserNotificationCenter.current()

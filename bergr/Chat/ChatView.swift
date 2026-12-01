@@ -1026,10 +1026,8 @@ struct ChatView: View {
             await model.automate {
                 model.type(String(at + 1))
                 guard last else { return }
-                await waitForScreen(upTo: .seconds(3)) { lines in
-                    lines.contains { $0.contains("Ready to submit your answers?") }
-                }
-                if model.frame.textLines.contains(where: { $0.contains("Ready to submit your answers?") }) {
+                await waitForScreen(upTo: .seconds(3)) { AnswerParser.isSubmitReview($0) }
+                if AnswerParser.isSubmitReview(model.frame.textLines) {
                     model.press(.enter)
                 }
             }
@@ -1114,10 +1112,8 @@ struct ChatView: View {
                 try? await Task.sleep(for: .milliseconds(150))
                 model.press(.enter)
                 guard last else { return }
-                await waitForScreen(upTo: .seconds(3)) { lines in
-                    lines.contains { $0.contains("Ready to submit your answers?") }
-                }
-                if model.frame.textLines.contains(where: { $0.contains("Ready to submit your answers?") }) {
+                await waitForScreen(upTo: .seconds(3)) { AnswerParser.isSubmitReview($0) }
+                if AnswerParser.isSubmitReview(model.frame.textLines) {
                     model.press(.enter)
                 }
             }

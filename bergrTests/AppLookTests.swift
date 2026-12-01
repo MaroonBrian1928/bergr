@@ -3,6 +3,16 @@ import Testing
 @testable import bergr
 
 struct AppLookTests {
+    @Test func announcementSkipsAnyoneAlreadyUsingTheLook() throws {
+        let d = try #require(UserDefaults(suiteName: "AppLookTests-\(UUID())"))
+        #expect(!LookAnnouncement.inUse(.miami, defaults: d))
+        d.set("miami", forKey: TerminalTheme.darkKey)
+        #expect(LookAnnouncement.inUse(.miami, defaults: d))
+        d.set("dracula", forKey: TerminalTheme.darkKey)
+        d.set("miami-light", forKey: TerminalTheme.lightKey)
+        #expect(LookAnnouncement.inUse(.miami, defaults: d))
+    }
+
     @Test func aLookTurnsOnWithItsThemeForThatScheme() {
         let light = TerminalTheme.defaultLight, dark = TerminalTheme.defaultDark
         #expect(AppLook.active(lightTheme: light, darkTheme: "miami", scheme: .dark) == AppLook.miami.dark)

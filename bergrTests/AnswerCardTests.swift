@@ -368,3 +368,20 @@ struct MenuOpenTests {
         #expect(AnswerParser.choices(in: Array(Self.claudePermissions.suffix(20))).map(\.number) == [1])
     }
 }
+
+struct SubmitReviewTests {
+    let rule = String(repeating: "─", count: 100)
+    @Test func newerReviewScreenSubmits() {
+        let review = [rule, "←  ☒ Color  ☒ Size  ✔ Submit  →", "", "Review your answers", "",
+            " ● Which color do you want?", "   → Red", " ● Which size do you want?", "   → Large", "",
+            "❯ 1. Submit answers", "  2. Cancel"]
+        #expect(AnswerParser.isSubmitReview(review))
+        #expect(AnswerParser.isSubmitReview(["Ready to submit your answers?", "❯ 1. Submit answers"]))
+    }
+    @Test func questionStepIsNotTheReview() {
+        let first = [rule, "←  ☐ Color  ☐ Size  ✔ Submit  →", "", "Which color do you want?", "",
+            "❯ 1. Red", "  2. Blue", "  3. Type something.", rule, "  4. Chat about this"]
+        #expect(!AnswerParser.isSubmitReview(first))
+        #expect(!AnswerParser.isSubmitReview(["Review your answers", "  1. Submit answers", "❯ 2. Cancel"]))
+    }
+}

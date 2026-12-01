@@ -327,6 +327,18 @@ struct ChatFeedRecoveryTests {
         await task.value
     }
 
+    /// Opened from a notification after a resume, the channel can open on a dead connection and
+    /// stay silent: reconnect after the short silence limit, not the long read timeout.
+    @Test func silentHelperReconnectsBeforeTheLongTimeout() async {
+        let transport = Transport(), feed = ChatFeed(), launch = launch
+        let task = Task { await feed.run(makeLaunch: { launch }, open: { _ in
+            transport.pipe()
+        }, timeout: .seconds(30), silentTimeout: .milliseconds(50), retryDelay: .milliseconds(1)) }
+        #expect(await waitUntil { transport.count >= 2 })
+        task.cancel()
+        await task.value
+    }
+
     @Test func initialReadTimeoutReplacesSpinnerWhileRetrying() async {
         let transport = Transport(), feed = ChatFeed(), launch = launch
         let task = Task { await feed.run(makeLaunch: { launch }, open: { _ in

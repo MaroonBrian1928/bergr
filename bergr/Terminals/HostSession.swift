@@ -19,7 +19,19 @@ final class HostSession {
 
     let host: Host
     private(set) var state: State = .idle
-    private(set) var snapshot: TerminalSnapshot?
+    private(set) var snapshot: TerminalSnapshot? {
+        didSet {
+            // A terminal that closed (an agent that ended) takes its alerts with it, so tapping
+            // an old notification doesn't open a dead session.
+            guard let snapshot else { return }
+            let live = Set(snapshot.terminals.map(\.address))
+            if live != liveAddresses {
+                liveAddresses = live
+                NotificationRouter.clearGone(host: host.id, live: live)
+            }
+        }
+    }
+    @ObservationIgnored private var liveAddresses: Set<String>?
     private(set) var machines: [MachineView] = []
     /// herdr-app's spaces and tabs on this machine, when herdr-app is used there.
     private(set) var layout: HerdrAppLayout?

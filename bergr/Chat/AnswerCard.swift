@@ -124,6 +124,14 @@ enum AnswerParser {
 
     /// A slash-command menu (/model, /resume, /mcp, /config, /permissions ...) is open: one of its
     /// footers is in the last few non-empty lines. A cheap text check, run on every redraw.
+    /// Claude's last step after several questions: a review with Submit selected. Older versions
+    /// ask "Ready to submit your answers?"; newer ones show "Review your answers".
+    static func isSubmitReview(_ lines: [String]) -> Bool {
+        lines.contains { $0.contains("Ready to submit your answers?") }
+            || (lines.contains { $0.contains("Review your answers") }
+                && lines.contains { clean($0).hasPrefix("❯ 1. Submit") })
+    }
+
     static func menuOpen(_ lines: [String]) -> Bool { menuFooterIndex(lines) != nil }
 
     private static func menuFooterIndex(_ lines: [String]) -> Int? {
