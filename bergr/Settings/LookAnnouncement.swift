@@ -24,6 +24,27 @@ enum LookAnnouncement {
     /// new user finds the themes in Settings.
     static func shouldShow(announced: Bool, hasMachines: Bool) -> Bool { !announced && hasMachines }
 
+    /// Already using the look (either half): nothing to announce.
+    static func inUse(_ look: AppLook, defaults: UserDefaults = .standard) -> Bool {
+        let light = defaults.string(forKey: TerminalTheme.lightKey)
+        let dark = defaults.string(forKey: TerminalTheme.darkKey)
+        return (look.lightTheme != nil && light == look.lightTheme) || (look.darkTheme != nil && dark == look.darkTheme)
+    }
+
+    /// Seen in this build or the other one on the phone (dev and TestFlight share the App Group).
+    static var announced: Bool {
+        UserDefaults.standard.bool(forKey: key) || SharedSettings.defaults.bool(forKey: key)
+    }
+
+    /// Recorded in both places and written out at once: the app may be ended right after the
+    /// sheet appears, before defaults would normally reach disk.
+    static func markAnnounced() {
+        for d in [UserDefaults.standard, SharedSettings.defaults] {
+            d.set(true, forKey: key)
+            d.synchronize()
+        }
+    }
+
     /// Both of the look's terminal themes; the app follows through `ActiveLook`.
     static func use(_ look: AppLook) {
         if let light = look.lightTheme { UserDefaults.standard.set(light, forKey: TerminalTheme.lightKey) }
@@ -40,12 +61,12 @@ struct LookAnnouncer: ViewModifier {
         content
             .task {
                 guard !LookAnnouncement.suppressed else { return }
-                let defaults = UserDefaults.standard
-                let announced = !LookAnnouncement.forced && defaults.bool(forKey: LookAnnouncement.key)
+                let announced = !LookAnnouncement.forced
+                    && (LookAnnouncement.announced || LookAnnouncement.inUse(LookAnnouncement.look))
                 // The Mac adds "This Mac" by itself on a fresh install: only machines the user added count.
                 let added = hosts.hosts.contains { !$0.isLocal && !$0.isDemo }
                 guard LookAnnouncement.forced || LookAnnouncement.shouldShow(announced: announced, hasMachines: added) else {
-                    defaults.set(true, forKey: LookAnnouncement.key)
+                    LookAnnouncement.markAnnounced()
                     return
                 }
                 // After the main screen has settled, not over the launch.
@@ -57,7 +78,7 @@ struct LookAnnouncer: ViewModifier {
                 NewThemeSheet(look: LookAnnouncement.look) { showing = false }
                     // Marked once it is really on screen (another sheet can keep it from showing,
                     // and then it comes next launch); dismissing it any way counts.
-                    .onAppear { UserDefaults.standard.set(true, forKey: LookAnnouncement.key) }
+                    .onAppear { LookAnnouncement.markAnnounced() }
             }
     }
 }

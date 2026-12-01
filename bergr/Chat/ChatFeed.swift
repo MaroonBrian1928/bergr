@@ -318,7 +318,8 @@ final class ChatFeed {
     /// The same reconnect loop with transport and timing supplied for focused lifecycle tests.
     func run(makeLaunch: () throws -> ChatHelperLaunch.Plan,
              open: @escaping @Sendable (String) async throws -> ExecPipe,
-             timeout: Duration = .seconds(45), retryDelay: Duration = .seconds(3),
+             timeout: Duration = .seconds(45), silentTimeout: Duration = .seconds(5),
+             retryDelay: Duration = .seconds(3),
              traceLabel: String = "chat") async {
         while !Task.isCancelled {
             trace = FirstPaintTrace(label: traceLabel)
@@ -340,13 +341,17 @@ final class ChatFeed {
                 lastHeard = .now
                 ready = false
                 let started = ContinuousClock.now
+                let sentAt = lastHeard
                 let watchdog = Task { @MainActor [weak self] in
                     while !Task.isCancelled {
-                        do { try await Task.sleep(for: min(timeout, .seconds(5))) }
+                        do { try await Task.sleep(for: min(timeout, silentTimeout, .seconds(2))) }
                         catch { return }
                         guard let self, !Task.isCancelled else { return }
                         let idle = Double(timeout.components.seconds) + Double(timeout.components.attoseconds) / 1e18
-                        if (!self.ready && ContinuousClock.now - started >= timeout) ||
+                        // Not one byte back: after a resume (e.g. opened from a notification) the
+                        // SSH channel can open on a dead connection. Reconnect soon, not at 45 s.
+                        let silent = self.lastHeard == sentAt && ContinuousClock.now - started >= silentTimeout
+                        if silent || (!self.ready && ContinuousClock.now - started >= timeout) ||
                             Date.now.timeIntervalSince(self.lastHeard) >= idle {
                             if self.items.isEmpty {
                                 self.phase = .failed("Reading the conversation timed out. Reconnecting…")

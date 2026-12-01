@@ -221,13 +221,18 @@ struct TerminalScreenView: View {
         }
         .task(id: chat ? agent.map { "\($0.rawValue) \(session.state == .connected) \(session.connectionRevision) \(terminal?.foreground?.pid ?? 0)" } : nil) {
             guard chat, let agent, let terminal, session.state == .connected else { return }
-            // The agent's own process if it's in front; else the terminal's folder finds it.
-            let front = terminal.foreground.flatMap { fg in
-                ChatAgent.detect(name: fg.name, argv: fg.argv) == agent ? fg : nil
+            attachFeed(agent: agent, terminal: terminal)
+            // The feed on screen can stop without this screen hearing of it: cancelled before it
+            // read anything (a new session's terminal changes a lot in its first seconds) or
+            // dropped by the session. Then it spun until it failed and only reopening the chat
+            // helped. While nothing has shown, check that it's still the one the session runs.
+            while !Task.isCancelled, feed.items.isEmpty {
+                try? await Task.sleep(for: .seconds(2))
+                guard !Task.isCancelled, session.state == .connected else { return }
+                if session.runningFeed(address: address) !== feed, let now = session.terminal(address) {
+                    attachFeed(agent: agent, terminal: now)
+                }
             }
-            feed = session.chatFeed(
-                address: address, agent: agent, pid: front?.pid ?? 0, cwd: front?.cwd ?? terminal.cwd,
-                sessionHint: ChatAgent.sessionHint(argv: front?.argv ?? terminal.foreground?.argv ?? []))
         }
         .sheet(isPresented: $showingInfo) {
             NavigationStack {
@@ -257,6 +262,17 @@ struct TerminalScreenView: View {
             model.stop()
             session.stopLooking(at: address)
         }
+    }
+
+    /// The session's feed for this agent: the running one, or a new one.
+    private func attachFeed(agent: ChatAgent, terminal: Terminal) {
+        // The agent's own process if it's in front; else the terminal's folder finds it.
+        let front = terminal.foreground.flatMap { fg in
+            ChatAgent.detect(name: fg.name, argv: fg.argv) == agent ? fg : nil
+        }
+        feed = session.chatFeed(
+            address: address, agent: agent, pid: front?.pid ?? 0, cwd: front?.cwd ?? terminal.cwd,
+            sessionHint: ChatAgent.sessionHint(argv: front?.argv ?? terminal.foreground?.argv ?? []))
     }
 
     private func subtitle(_ terminal: Terminal?) -> String {
