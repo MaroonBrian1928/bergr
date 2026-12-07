@@ -1822,11 +1822,38 @@ def claude_installed():
     return max(names, key=version_key) if names else None
 
 
+RUNNING = []  # the version the agent's process runs, read once: [version or None]
+
+
+def process_claude_version(pid):
+    """The Claude Code version this process runs, from its executable
+    (~/.local/share/claude/versions/<version>), or None. A conversation's lines say only which
+    version wrote them: right after a restart into a newer one, the last line is still the old one."""
+    if not pid:
+        return None
+    path = None
+    try:
+        path = os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        try:
+            out = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "txt", "-Fn"], capture_output=True,
+                                 text=True, timeout=1).stdout
+            path = next((l[1:] for l in out.splitlines() if l.startswith("n") and "/versions/" in l), None)
+        except Exception:
+            path = None
+    m = re.search(r"/versions/(\d+\.\d+\.\d+)$", path or "")
+    return m.group(1) if m else None
+
+
 def claude_version_event():
     """Says when a newer Claude Code is installed than this conversation runs (restarting moves it
     there), and which models in its picker need that (the catalog names each model's minimum)."""
     CLAUDE_VERSION[1] = claude_installed()
-    running, installed = CLAUDE_VERSION
+    if not RUNNING:
+        RUNNING.append(process_claude_version(PID))
+    # The newer of the two: the process after a restart, the conversation if it moved on since.
+    seen = [v for v in (RUNNING[0], CLAUDE_VERSION[0]) if v]
+    running, installed = max(seen, key=version_key) if seen else None, CLAUDE_VERSION[1]
     needs = []
     if running and installed:
         try:

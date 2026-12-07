@@ -1824,7 +1824,7 @@ struct ChatView: View {
                 if direct, let old {
                     let windows = session.isWindowsHost || old.argv.first?.lowercased().hasSuffix(".exe") == true
                     var request = RunRequest(argv: windows ? RestartCommand.arguments(argv: argv, conversation: id)
-                                                           : ["sh", "-c", RestartCommand.directLine(command)], cwd: old.cwd)
+                                                           : ["sh", "-c", RestartCommand.directLine(command, codeMode: RestartCommand.isCodeMode(old.argv))], cwd: old.cwd)
                     var labels = [Terminal.seenLabel: "0"]
                     if let space = old.labels[HerdrAppLayout.spaceLabel] { labels[HerdrAppLayout.spaceLabel] = space }
                     request.labels = labels
@@ -3064,7 +3064,8 @@ private struct QuestionCard: View {
                     .foregroundStyle(palette.secondary)
             }
             Label {
-                Text(title).font(.callout.weight(.semibold)).foregroundStyle(palette.text)
+                Text(AnswerParser.linkedQuestion(title)).font(.callout.weight(.semibold)).foregroundStyle(palette.text)
+                    .tint(palette.accent)
             } icon: {
                 Image(systemName: "questionmark.bubble.fill").foregroundStyle(palette.accent)
             }
@@ -3620,8 +3621,17 @@ enum RestartCommand {
     }
 
     /// The command as a new terminal's program: Claude's usual install folders first on PATH.
-    static func directLine(_ command: String) -> String {
-        #"unset CLAUDE_CODE_CHILD_SESSION; PATH="$HOME/.local/bin:$HOME/.claude/local:/opt/homebrew/bin:/usr/local/bin:$PATH"; exec "# + command
+    static func directLine(_ command: String, codeMode: Bool = false) -> String {
+        // Code Mode is an environment variable set at launch: a restart keeps it.
+        (codeMode ? "export \(NewSession.codeModeVariable)=1; " : "")
+            + #"unset CLAUDE_CODE_CHILD_SESSION; PATH="$HOME/.local/bin:$HOME/.claude/local:/opt/homebrew/bin:/usr/local/bin:$PATH"; exec "# + command
+    }
+
+    /// Whether the terminal was started in Claude Code's Code Mode: New Session's `env … VAR=1 claude`,
+    /// or an earlier restart's `sh -c "export VAR=1; …"`.
+    static func isCodeMode(_ argv: [String]) -> Bool {
+        let set = "\(NewSession.codeModeVariable)=1"
+        return argv.contains(set) || argv.contains { $0.hasPrefix("export \(set);") }
     }
 
     static func make(argv: [String], conversation: String) -> String {

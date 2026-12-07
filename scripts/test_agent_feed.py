@@ -1208,5 +1208,35 @@ class OneShotUsage(Base):
         self.assertEqual(events, [{"t": "none"}])
 
 
+
+class RunningVersion(Base):
+    def test_restart_into_newest_shows_no_update(self):
+        """After a restart the conversation's last line is still the old version: the process wins."""
+        for v in ("2.1.333", "2.1.337"):
+            os.makedirs(os.path.join(self.home, ".local", "share", "claude", "versions", v))
+        ns = load("claude", self.home)
+        ns["CLAUDE_VERSION"][0] = "2.1.333"
+        ns["RUNNING"].append("2.1.337")
+        ev = list(ns["claude_version_event"]())[0]
+        self.assertEqual((ev["running"], ev["installed"]), ("2.1.337", None))
+
+    def test_unknown_process_falls_back_to_conversation(self):
+        for v in ("2.1.333", "2.1.337"):
+            os.makedirs(os.path.join(self.home, ".local", "share", "claude", "versions", v))
+        ns = load("claude", self.home)
+        ns["CLAUDE_VERSION"][0] = "2.1.333"
+        ns["RUNNING"].append(None)
+        ev = list(ns["claude_version_event"]())[0]
+        self.assertEqual(ev["installed"], "2.1.337")
+
+    def test_newer_conversation_version_wins_over_process(self):
+        for v in ("2.1.333", "2.1.337"):
+            os.makedirs(os.path.join(self.home, ".local", "share", "claude", "versions", v))
+        ns = load("claude", self.home)
+        ns["CLAUDE_VERSION"][0] = "2.1.337"
+        ns["RUNNING"].append("2.1.333")
+        ev = list(ns["claude_version_event"]())[0]
+        self.assertEqual((ev["running"], ev["installed"]), ("2.1.337", None))
+
 if __name__ == "__main__":
     unittest.main()

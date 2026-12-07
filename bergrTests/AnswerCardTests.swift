@@ -378,10 +378,25 @@ struct SubmitReviewTests {
         #expect(AnswerParser.isSubmitReview(review))
         #expect(AnswerParser.isSubmitReview(["Ready to submit your answers?", "❯ 1. Submit answers"]))
     }
+    @Test func yesNoQuestionIsNotAnApproval() {
+        let q = [rule, "←  ☒ PR  ☐ Recheck  ✔ Submit  →", "", "Run one more test?", "",
+            "❯ 1. Yes, one batched session", "     Run one more", "  2. No, I'll test live", "     Skip",
+            "  3. Type something.", rule, "  4. Chat about this", "",
+            "Enter to select · Tab/Arrow keys to navigate · Esc to cancel"]
+        #expect(!AnswerParser.showsApprovalChoices(in: q))
+    }
     @Test func questionStepIsNotTheReview() {
         let first = [rule, "←  ☐ Color  ☐ Size  ✔ Submit  →", "", "Which color do you want?", "",
             "❯ 1. Red", "  2. Blue", "  3. Type something.", rule, "  4. Chat about this"]
         #expect(!AnswerParser.isSubmitReview(first))
         #expect(!AnswerParser.isSubmitReview(["Review your answers", "  1. Submit answers", "❯ 2. Cancel"]))
+    }
+}
+
+struct QuestionLinkTests {
+    @Test func webAddressInQuestionIsALink() {
+        let text = AnswerParser.linkedQuestion("Mocks: https://claude.ai/artifact/79h6e side by side")
+        let links = text.runs.compactMap(\.link)
+        #expect(links == [URL(string: "https://claude.ai/artifact/79h6e")!])
     }
 }
