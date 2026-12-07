@@ -132,6 +132,21 @@ enum AnswerParser {
                 && lines.contains { clean($0).hasPrefix("❯ 1. Submit") })
     }
 
+    /// The question with its web addresses tappable (Claude often puts a mock-up's link there).
+    static func linkedQuestion(_ text: String) -> AttributedString {
+        var out = AttributedString(text)
+        guard let detector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue) else { return out }
+        for match in detector.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+            guard let url = match.url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+                  let range = Range(match.range, in: text),
+                  let lower = AttributedString.Index(range.lowerBound, within: out),
+                  let upper = AttributedString.Index(range.upperBound, within: out) else { continue }
+            out[lower..<upper].link = url
+            out[lower..<upper].underlineStyle = .single
+        }
+        return out
+    }
+
     static func menuOpen(_ lines: [String]) -> Bool { menuFooterIndex(lines) != nil }
 
     private static func menuFooterIndex(_ lines: [String]) -> Int? {
@@ -182,6 +197,10 @@ enum AnswerParser {
     static func showsApprovalChoices(in lines: [String]) -> Bool {
         guard menuOpen(lines), !inLogin(lines) else { return false }
         let options = choices(in: Array(lines.suffix(20)))
+        // AskUserQuestion: Yes/No answers there are a question, which its own card answers.
+        if options.contains(where: { ["type something.", "chat about this"].contains($0.label.lowercased()) }) {
+            return false
+        }
         return options.contains(where: \.selected)
             && options.contains { $0.label.lowercased().hasPrefix("yes") }
             && options.contains { $0.label.lowercased().hasPrefix("no") }
