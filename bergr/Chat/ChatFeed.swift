@@ -274,6 +274,9 @@ final class ChatFeed {
     /// helper that was already running kept reporting the old version and the banner came back.
     func reconnect() { activePipe?.close() }
 
+    /// Whether its loop has ever started (a feed whose task was cancelled first never reads).
+    var hasStarted: Bool { trace != nil }
+
     /// The spinner has shown for too long: log where reading stopped.
     func reportStall() {
         let state = "phase \(phase), items \(items.count), caughtUp \(caughtUp), pipe \(activePipe != nil)"

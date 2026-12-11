@@ -327,6 +327,20 @@ struct ChatFeedRecoveryTests {
         await task.value
     }
 
+    /// A feed whose loop was cancelled before it began never reads: the chat screen restarts it.
+    @Test func hasStartedOnlyOnceItsLoopRuns() async {
+        let transport = Transport(), feed = ChatFeed(), launch = launch
+        #expect(!feed.hasStarted)
+        let cancelled = Task { await feed.run(makeLaunch: { launch }, open: { _ in transport.pipe() }) }
+        cancelled.cancel()
+        await cancelled.value
+        #expect(!feed.hasStarted)
+        let task = Task { await feed.run(makeLaunch: { launch }, open: { _ in transport.pipe() }) }
+        #expect(await waitUntil { feed.hasStarted })
+        task.cancel()
+        await task.value
+    }
+
     /// Opened from a notification after a resume, the channel can open on a dead connection and
     /// stay silent: reconnect after the short silence limit, not the long read timeout.
     @Test func silentHelperReconnectsBeforeTheLongTimeout() async {
