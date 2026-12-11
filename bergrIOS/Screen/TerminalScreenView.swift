@@ -220,17 +220,23 @@ struct TerminalScreenView: View {
             if chat { model.wantsKeyboard = false }
         }
         .task(id: chat ? agent.map { "\($0.rawValue) \(session.state == .connected) \(session.connectionRevision) \(terminal?.foreground?.pid ?? 0)" } : nil) {
-            guard chat, let agent, let terminal, session.state == .connected else { return }
-            attachFeed(agent: agent, terminal: terminal)
+            guard chat, let agent else { return }
+            if session.state == .connected, let terminal { attachFeed(agent: agent, terminal: terminal) }
             // The feed on screen can stop without this screen hearing of it: cancelled before it
-            // read anything (a new session's terminal changes a lot in its first seconds) or
-            // dropped by the session. Then it spun until it failed and only reopening the chat
-            // helped. While nothing has shown, check that it's still the one the session runs.
-            while !Task.isCancelled, feed.items.isEmpty {
+            // read anything (a new session's terminal changes a lot in its first seconds), dropped
+            // by the session, or never attached (opened from a notification before the terminal
+            // was known). Then it spun on "Reading the conversation…" and only reopening the chat
+            // helped. Until something shows, keep checking it's a running feed of the session's.
+            var checks = 0
+            while !Task.isCancelled, feed.items.isEmpty, feed.phase == .loading {
                 try? await Task.sleep(for: .seconds(2))
-                guard !Task.isCancelled, session.state == .connected else { return }
-                if session.runningFeed(address: address) !== feed, let now = session.terminal(address) {
+                checks += 1
+                guard !Task.isCancelled else { return }
+                guard session.state == .connected, let now = session.terminal(address) else { continue }
+                if session.runningFeed(address: address) !== feed {
                     attachFeed(agent: agent, terminal: now)
+                } else if !feed.hasStarted, checks >= 2, !session.host.isDemo {
+                    session.restartFeed(feed)
                 }
             }
         }
