@@ -72,13 +72,19 @@ enum AnswerParser {
         }
         let codeField = tail.reversed().first { row in
             let field = clean(row).lowercased()
-            return (field.hasPrefix("paste code here") || field.hasPrefix("paste the code from your browser"))
-                && (field.hasSuffix(">") || field.hasSuffix(":"))
+            return field.hasPrefix("paste code here") || field.hasPrefix("paste the code from your browser")
         }
-        guard let codeField, let index = tail.lastIndex(of: codeField),
-              tail[(index + 1)...].allSatisfy({ row in
-                  let hint = clean(row).lowercased()
-                  return hint.isEmpty || hint.hasPrefix("esc to cancel") || hint.hasPrefix("press esc")
+        // The field is on the prompt's own row ("… > ") or, since 2.1.34x, on the row below it
+        // (a lone ">"), with "esc to go back" under it.
+        guard let codeField, let index = tail.lastIndex(of: codeField) else { return nil }
+        let field = clean(codeField).lowercased()
+        let after = tail[(index + 1)...].map { clean($0).lowercased() }
+        let ownRow = field.hasSuffix(">") || field.hasSuffix(":")
+        let rowBelow = after.first(where: { !$0.isEmpty }).map { $0 == ">" || $0.hasPrefix("> ") } ?? false
+        guard ownRow || rowBelow,
+              after.dropFirst(rowBelow ? 1 : 0).allSatisfy({ hint in
+                  hint.isEmpty || hint == ">" || hint.hasPrefix("esc to cancel") || hint.hasPrefix("press esc")
+                      || hint.hasPrefix("esc to go back")
               }) else { return nil }
         return .pasteCode(url: signInURL(in: Array(filled.suffix(30))))
     }
@@ -117,7 +123,7 @@ enum AnswerParser {
     /// Claude's Rewind menu (Esc twice) is open: "Rewind" … "Esc to cancel".
     static func rewindOpen(_ lines: [String]) -> Bool {
         let recent = lines.suffix(20).map { $0.trimmingCharacters(in: .whitespaces) }
-        return recent.contains("Rewind") && recent.contains { $0.hasPrefix("Esc to cancel") }
+        return recent.contains("Rewind") && recent.contains { $0.lowercased().hasPrefix("esc to cancel") }
     }
 
     private static let menuFooters = ["esc to close", "esc to cancel", "esc to go back", "esc back", "esc exit"]
@@ -197,8 +203,13 @@ enum AnswerParser {
     static func showsApprovalChoices(in lines: [String]) -> Bool {
         guard menuOpen(lines), !inLogin(lines) else { return false }
         let options = choices(in: Array(lines.suffix(20)))
-        // AskUserQuestion: Yes/No answers there are a question, which its own card answers.
-        if options.contains(where: { ["type something.", "chat about this"].contains($0.label.lowercased()) }) {
+        // AskUserQuestion: Yes/No answers there are a question, which its own card answers. Its
+        // free-text option was "Type something." with "Chat about this"; since 2.1.339 it is
+        // "Type something else" alone. Key hints are lower case since 2.1.341.
+        if options.contains(where: {
+            let label = $0.label.lowercased()
+            return label.hasPrefix("type something") || label == "chat about this"
+        }) {
             return false
         }
         return options.contains(where: \.selected)

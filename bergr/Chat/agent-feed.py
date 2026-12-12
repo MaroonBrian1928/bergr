@@ -566,7 +566,10 @@ SUBS = {}
 # Sent as "subagent" events of kind "shell", so the chat shows them like its sub-agents.
 BG = {}
 BG_OUTPUT = re.compile(r"Output is being written to: (\S+)")
-TASK_NOTE = re.compile(r"<task-id>([^<]+)</task-id>.*?<status>([^<]+)</status>", re.S)
+# One notice can name several tasks with one status (shells left over from a session that ended:
+# "<task-id>b1</task-id> <task-id>b2</task-id> <task-id>__orphan_summary__:shell</task-id>").
+TASK_NOTE = re.compile(r"((?:<task-id>[^<]+</task-id>\s*)+).*?<status>([^<]+)</status>", re.S)
+TASK_ID = re.compile(r"<task-id>([^<]+)</task-id>")
 
 
 def bg_event(task, **fields):
@@ -695,10 +698,14 @@ class Claude:
 
     def bg_ended(self, text, d):
         """Background shells a <task-notification> says have ended."""
-        for task, status in TASK_NOTE.findall(text):
-            if not task.startswith("a"):  # "a…" is a sub-agent's, followed on its own
+        for ids, status in TASK_NOTE.findall(text):
+            status = status.strip()
+            for task in TASK_ID.findall(ids):
+                task = task.strip()
+                # "a…" is a sub-agent's, followed on its own; "__…" is the notice's own summary.
+                if task.startswith("a") or task.startswith("__"):
+                    continue
                 BG.pop(task, None)
-                status = status.strip()
                 yield bg_event(task, state="done" if status == "completed" else "failed",
                                summary="" if status == "completed" else status,
                                ended=round(record_time(d) or time.time()))
