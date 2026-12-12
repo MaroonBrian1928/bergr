@@ -1,3 +1,4 @@
+import Foundation
 // Modified for Bergr, 2026, from Hirte (Apache-2.0). See the git history for all changes.
 import HerdrKit
 import SwiftUI
@@ -12,6 +13,9 @@ struct BergrApp: App {
     private let notificationDelegate = NotificationDelegate()
 
     init() {
+        // A write to a pipe whose reader is gone (a local helper that ended) must fail with
+        // EPIPE, which the code handles as a dropped line, not kill the app with SIGPIPE.
+        signal(SIGPIPE, SIG_IGN)
         UNUserNotificationCenter.current().delegate = notificationDelegate
         AnswerCategory.register()
         AnswerNotifications.install()
