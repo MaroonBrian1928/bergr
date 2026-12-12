@@ -1,3 +1,4 @@
+import Foundation
 import HerdrKit
 import SwiftUI
 
@@ -12,6 +13,9 @@ struct BergrMacApp: App {
     @State private var shell = MacShell()
 
     init() {
+        // A write to a pipe whose reader is gone (a local helper that ended) must fail with
+        // EPIPE, which the code handles as a dropped line, not kill the app with SIGPIPE.
+        signal(SIGPIPE, SIG_IGN)
         let hosts = HostStore()
         // This Mac comes as a machine on its own when herdr-core is installed here: once, so
         // removing it sticks.
