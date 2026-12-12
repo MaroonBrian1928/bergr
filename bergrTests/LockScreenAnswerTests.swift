@@ -148,6 +148,19 @@ struct LockScreenAnswerTests {
         }
     }
 
+    /// Claude 2.1.346's code prompt: the field on its own row, "esc to go back" under it. Missed,
+    /// it read as an open menu, and sending the pasted code pressed Esc ("Login interrupted").
+    @Test func newCodePromptIsLoginNotAMenu() {
+        let lines = [" Browser didn't open? Use the URL below to sign in (c to copy)",
+                     "https://claude.ai/oauth/authorize?code=true&client_id=abc",
+                     " Paste code here if prompted", " >  ", " esc to go back"]
+        #expect(AnswerParser.loginStep(in: lines)
+                == .pasteCode(url: URL(string: "https://claude.ai/oauth/authorize?code=true&client_id=abc")))
+        #expect(AnswerParser.inLogin(lines))
+        // Output that only mentions the prompt, with ordinary text under it, is not the prompt.
+        #expect(AnswerParser.loginStep(in: ["Paste code here if prompted", "> ", "and then it said hello"]) == nil)
+    }
+
     @Test func loginStepsFromScreen() {
         let paste = ["Browse to: https://claude.ai/oauth/authorize?code=true&client_id=abc",
                      "&state=xyz123", "", "Paste code here if prompted > "]

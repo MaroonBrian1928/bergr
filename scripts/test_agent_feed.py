@@ -100,6 +100,19 @@ class ClaudeParse(Base):
         self.assertNotIn("b1", ns["BG"])
         self.assertEqual([e for e in evs if e["t"] == "msg"], [])
 
+    def test_leftover_shells_notice_ends_every_task(self):
+        # Shells left over from a session that ended: one notice names them all, one status.
+        ns = load("claude", self.home)
+        c = ns["Claude"]()
+        ns["BG"].update({"b1": {"file": None}, "b2": {"file": None}})
+        note = ("<task-notification>\n<task-id>b1</task-id>\n<task-id>b2</task-id>\n"
+                "<task-id>__orphan_summary__:shell</task-id>\n<status>stopped</status>\n"
+                "<summary>2 background shell command tasks didn't finish</summary>\n</task-notification>")
+        evs = list(c.parse({"type": "user", "uuid": "n1", "message": {"role": "user", "content": note}}))
+        self.assertEqual(sorted((e["id"], e["state"]) for e in evs if e["t"] == "subagent"),
+                         [("bg-b1", "failed"), ("bg-b2", "failed")])
+        self.assertEqual(ns["BG"], {})
+
     def test_image_block(self):
         block = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64(100)}}
         evs = self.parse([block], kind="user")

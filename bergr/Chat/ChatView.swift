@@ -19,6 +19,9 @@ struct ChatView: View {
     #endif
 
     @State private var draft = ""
+    /// The chat's height (smaller with the keyboard up): the menu card above the reply box may
+    /// take at most part of it, so the conversation above stays scrollable.
+    @State private var chatHeight: CGFloat = 0
     @State private var attachments: [ChatAttachment] = []
     @State private var sendError: String?
     @State private var closingMenu = false
@@ -160,6 +163,7 @@ struct ChatView: View {
         let _ = RenderProbe.hit("ChatView")
         #endif
         conversationLayer
+        .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { chatHeight = $0 }
         // Over the conversation, not in the bar below it: showing it mustn't move the list (which
         // would change the distance to the bottom and hide it again, over and over).
         .overlay(alignment: .bottomTrailing) { jumpLayer }
@@ -891,7 +895,7 @@ struct ChatView: View {
                     // The demo's Codex question is answered from its card and the reply box: its
                     // made-up terminal has no menu for the screen-read buttons to press.
                     let demo = session?.host.isDemo == true
-                    AnswerSlot(terminal: terminal, model: model,
+                    AnswerSlot(terminal: terminal, model: model, cap: max(160, chatHeight * 0.4),
                                blocked: state == "blocked" && !questionOpen && !(demo && openCodexQuestion != nil), palette: palette,
                                transition: arrival, scope: scope, demo: demo) { question, answer in
                         feed.recordDecision(question: question, answer: answer)
@@ -2227,6 +2231,10 @@ struct ToolRun: View {
     @Environment(\.scenePhase) private var summaryScenePhase
     /// The tallest the live run's output box has been (lines): it doesn't shrink mid-run.
     @State private var outputLines = 0
+    /// The running step has printed nothing for a while: its empty box (kept at the last output's
+    /// height so quick steps don't jump the chat) folds to the "Waiting for output…" line instead
+    /// of leaving a tall blank gap through a long step.
+    @State private var waitedLong = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .footnote) private var outputLine = 16.0
 
@@ -2446,7 +2454,14 @@ struct ToolRun: View {
                 .accessibilityLabel((newest ? "Running: " : "") + Self.title([step]))
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
             }
-            if let lastOutput {
+            if lastOutput != nil, newestOutput == nil, waitedLong {
+                Text("Waiting for output…")
+                    .font(.footnote)
+                    .foregroundStyle(palette.secondary)
+                    .padding(.leading, 26)
+                    .frame(minHeight: 28, alignment: .leading)
+                    .transition(.opacity)
+            } else if let lastOutput {
                 // Until the new step prints, the box keeps its size but not the last step's text:
                 // under the running step, that text read as its output.
                 outputBlock(lastOutput, minLines: outputLines)
@@ -2466,6 +2481,16 @@ struct ToolRun: View {
         }
         .onChange(of: lastOutput.map(Self.lineCount) ?? 0, initial: true) { _, n in
             outputLines = max(outputLines, min(n, 8))
+        }
+        .task(id: newestOutput == nil ? steps.last?.id : nil) {
+            // Only output unfolds it: a next silent step stays folded (unfolding would show the
+            // old blank box again for 2 s, then fold: a flicker).
+            guard newestOutput == nil, steps.last != nil else { waitedLong = false; return }
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            // Folded: the next output starts a fresh box at its own height.
+            waitedLong = true
+            outputLines = 0
         }
         .animation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.35), value: steps.map(\.id))
         .animation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.35), value: outputLines)
@@ -3216,6 +3241,8 @@ private struct ReadingSpinner: View {
 private struct AnswerSlot: View {
     let terminal: Terminal
     let model: TerminalScreenModel
+    /// The most height a card here may take (it scrolls inside past that).
+    let cap: CGFloat
     let blocked: Bool
     let palette: ChatPalette
     let transition: AnyTransition
@@ -3228,11 +3255,13 @@ private struct AnswerSlot: View {
         let auth = claude && AnswerParser.showSignedOut(in: model.textLines, status: terminal.status)
         let approval = claude && model.menuOpen && AnswerParser.showsApprovalChoices(in: model.textLines)
         if (blocked && terminal.status?.kind != "auth") || model.inLogin || auth || approval {
-            AnswerCard(status: terminal.status, model: model, palette: palette, scope: scope, demo: demo) { record($0, $1) }
-                .transition(transition)
+            CappedHeight(cap: cap) {
+                AnswerCard(status: terminal.status, model: model, palette: palette, scope: scope, demo: demo) { record($0, $1) }
+            }
+            .transition(transition)
         } else if model.menuOpen, ["idle", "done"].contains(terminal.status?.state) {
             // "done": a finished turn not yet looked at; the agent is just as much at rest.
-            MenuCard(model: model, palette: palette).transition(transition)
+            CappedHeight(cap: cap) { MenuCard(model: model, palette: palette) }.transition(transition)
         } else if let offer = AlwaysAllowOffers.shared.current, offer.scope == scope {
             AlwaysAllowBanner(offer: offer, palette: palette).transition(transition)
         }
@@ -3696,6 +3725,31 @@ private extension View {
 }
 
 /// Its content's reads of observable state run this view's body, not its parent's.
+/// Its content at its own height, up to `cap`; taller, it scrolls inside that. A long menu card
+/// over the reply box (and the keyboard) used to fill the screen, and the conversation above it
+/// could no longer be scrolled to read what the menu was about.
+struct CappedHeight<Content: View>: View {
+    let cap: CGFloat
+    let content: () -> Content
+    @State private var natural: CGFloat = 0
+    init(cap: CGFloat, @ViewBuilder _ content: @escaping () -> Content) {
+        self.cap = cap
+        self.content = content
+    }
+    var body: some View {
+        // One hierarchy whatever the height: switching between a plain and a scrolling layout
+        // would rebuild the card and lose its state (a loading explanation, a code being typed).
+        ScrollView {
+            content()
+                .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { natural = $0 }
+        }
+        .frame(height: min(max(natural, 1), cap))
+        .scrollDisabled(natural <= cap)
+        .scrollBounceBehavior(.basedOnSize)
+        .defaultScrollAnchor(.bottom)
+    }
+}
+
 struct Isolated<Content: View>: View {
     let content: () -> Content
     init(@ViewBuilder _ content: @escaping () -> Content) { self.content = content }

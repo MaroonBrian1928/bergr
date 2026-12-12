@@ -385,6 +385,14 @@ struct SubmitReviewTests {
             "Enter to select · Tab/Arrow keys to navigate · Esc to cancel"]
         #expect(!AnswerParser.showsApprovalChoices(in: q))
     }
+    /// Claude 2.1.346's question, as captured: "Type something else", no "Chat about this",
+    /// lower-case hints.
+    @Test func newYesNoQuestionIsNotAnApproval() {
+        let q = ["  Ask · Test", "  Proceed with the test?", "  ❯ 1. Yes", "       Proceed with the test",
+                 "    2. No", "       Do not proceed", "    3. Type something else",
+                 "  ↑/↓ to navigate · enter to select · esc to cancel"]
+        #expect(!AnswerParser.showsApprovalChoices(in: q))
+    }
     @Test func questionStepIsNotTheReview() {
         let first = [rule, "←  ☐ Color  ☐ Size  ✔ Submit  →", "", "Which color do you want?", "",
             "❯ 1. Red", "  2. Blue", "  3. Type something.", rule, "  4. Chat about this"]
