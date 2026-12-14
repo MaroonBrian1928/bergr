@@ -52,15 +52,20 @@ struct RootView: View {
         // `-bergr.chatPreview YES`: the chat view with sample content, for checking its design.
         if UserDefaults.standard.bool(forKey: "bergr.chatPreview") {
             ChatPreviewScreen()
+        } else if UserDefaults.standard.bool(forKey: "bergr.wrappedPreview") {
+            // `-bergr.wrappedPreview YES` with BERGR_WRAPPED_JSON: the Wrapped screen, for design checks.
+            NavigationStack { WrappedScreen(sessions: nil) }
         } else {
             main.modifier(TrustPrompt(sessions: sessions)).background { agentShortcuts }
                 .background { UsageAlertsHost(sessions: sessions) }
                 .modifier(LookAnnouncer())
+                .modifier(WrappedInviter(sessions: sessions))
         }
         #else
         main.modifier(TrustPrompt(sessions: sessions)).background { agentShortcuts }
             .background { UsageAlertsHost(sessions: sessions) }
             .modifier(LookAnnouncer())
+            .modifier(WrappedInviter(sessions: sessions))
         #endif
     }
 
@@ -258,6 +263,8 @@ struct RootView: View {
                 // agents that need you can alert. Otherwise they pause, as before.
                 if KeepAlive.shared.enabled {
                     KeepAlive.shared.appEnteredBackground()
+                } else if WrappedJob.shared.running {
+                    // A Wrapped being made keeps its connections for the time iOS gives it.
                 } else {
                     sessions.pauseAll()
                     keys.forgetUnlocked()

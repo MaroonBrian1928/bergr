@@ -90,6 +90,10 @@ struct ChatView: View {
     /// The next send goes out as a new message even while Codex has a question open.
     @State private var sendAsNewMessage = false
     @State private var questionSending: Set<String> = []
+    /// Claude question cards whose number was typed into the terminal.
+    @State private var questionSent: Set<String> = []
+    /// `sendQuestionPicks` is typing picks.
+    @State private var sendingPicks = false
     /// Blocked calls being approved from their card (until the retry shows up).
     @State private var blockedSending: Set<String> = []
     /// The search field at the top shows while searching; closing it clears the search.
@@ -1018,25 +1022,66 @@ struct ChatView: View {
         }
     }
 
-    /// Picks an option of Claude's question in the terminal: its number picks it and moves to the
-    /// next question; after the last, the review screen ("Ready to submit your answers?") has
-    /// Submit selected, so Return sends them.
+    /// Picks an option of Claude's question. Its number is typed once the terminal shows that
+    /// question (the cards can be tapped in any order, and faster than the terminal moves on);
+    /// after the last, the review screen ("Ready to submit your answers?") has Submit selected, so
+    /// Return sends them.
     private func pick(_ choice: String, in options: [String], question id: String, info: ChatFeed.QuestionInfo) {
         guard let at = options.firstIndex(of: choice), at < 9, canType else { return }
         if model.watching { model.setWatching(false) }
         questionPicks[id] = choice
-        let last = info.index == info.count - 1
+        sendQuestionPicks(group: info.group)
+    }
+
+    /// The questions asked together with this group, in order, with their picks.
+    private func questionQueue(group: String?) -> [QuestionQueue.Question] {
+        feed.items.compactMap { item -> (Int, QuestionQueue.Question)? in
+            guard case let .question(title, options) = item.kind, let info = feed.questionInfo[item.id],
+                  info.keys, !info.codexAsync, info.group == group, info.answer == nil else { return nil }
+            return (info.index, QuestionQueue.Question(id: item.id, title: title, options: options,
+                                                       pick: questionPicks[item.id], sent: questionSent.contains(item.id)))
+        }
+        .sorted { $0.0 < $1.0 }.map(\.1)
+    }
+
+    /// Types the picks the terminal is ready for, one question at a time, then submits. One run
+    /// at a time: a pick made meanwhile is seen by the running one.
+    private func sendQuestionPicks(group: String?) {
+        guard !sendingPicks else { return }
+        sendingPicks = true
         Task { @MainActor in
+            defer { sendingPicks = false }
             await model.automate {
-                model.type(String(at + 1))
-                guard last else { return }
-                await waitForScreen(upTo: .seconds(3)) { AnswerParser.isSubmitReview($0) }
-                if AnswerParser.isSubmitReview(model.frame.textLines) {
-                    model.press(.enter)
+                // Each step waits for the screen to move on, so a few dozen is plenty.
+                for _ in 0..<24 {
+                    var step = QuestionQueue.next(screen: model.textLines, questions: questionQueue(group: group))
+                    let queue = questionQueue(group: group)
+                    // A pick ahead of the terminal, or every answer in and the review still to
+                    // come: give the terminal a moment to show it.
+                    if step == .wait, queue.contains(where: { $0.pick != nil && !$0.sent }) || queue.allSatisfy(\.sent) {
+                        // Long enough for a busy terminal; it checks ten times a second.
+                        await waitForLines(upTo: .seconds(30)) {
+                            QuestionQueue.next(screen: $0, questions: questionQueue(group: group)) != .wait
+                        }
+                        step = QuestionQueue.next(screen: model.textLines, questions: questionQueue(group: group))
+                    }
+                    switch step {
+                    case let .type(number, id):
+                        questionSent.insert(id)
+                        let before = model.textLines
+                        model.type(String(number))
+                        await waitForLines(upTo: .seconds(3)) { $0 != before }
+                    case .submit:
+                        model.press(.enter)
+                        return
+                    case .wait:
+                        return
+                    }
                 }
             }
         }
     }
+
 
     /// Approves a call Claude's auto mode blocked and runs it again: /permissions opens on
     /// "Recently blocked"; the row whose command shows under it gets r (retry), and Esc closes the
@@ -1053,13 +1098,13 @@ struct ChatView: View {
                 try? await Task.sleep(for: .milliseconds(150))
                 model.press(.enter)
                 await waitForScreen(upTo: .seconds(3)) { lines in lines.contains { $0.contains("to retry") } }
-                guard model.frame.textLines.contains(where: { $0.contains("to retry") }) else {
+                guard model.textLines.contains(where: { $0.contains("to retry") }) else {
                     model.press(.escape)
                     problem = "Claude didn't show its recently blocked list. Approve it in the terminal with /permissions."
                     return
                 }
                 for _ in 0..<12 {
-                    if BlockedCard.shows(needle, in: model.frame.textLines) {
+                    if BlockedCard.shows(needle, in: model.textLines) {
                         model.type("r")
                         try? await Task.sleep(for: .milliseconds(250))
                         model.press(.escape)
@@ -1291,7 +1336,8 @@ struct ChatView: View {
     private var questionOpen: Bool {
         feed.items.suffix(12).contains { item in
             guard case .question = item.kind, let info = feed.questionInfo[item.id], info.keys else { return false }
-            return info.answer == nil && questionPicks[item.id] == nil
+            // Picked but not typed yet: still the card's to answer, not the screen-read buttons'.
+            return info.answer == nil && (questionPicks[item.id] == nil || !questionSent.contains(item.id))
         }
     }
 
@@ -1877,6 +1923,14 @@ struct ChatView: View {
 
     /// Waits until the terminal screen shows what `done` looks for, or the time runs out; then a
     /// short pause more, for the program to take input.
+    /// Waits until the screen's text satisfies `done`, or the time is up.
+    private func waitForLines(upTo limit: Duration, _ done: @escaping ([String]) -> Bool) async {
+        let end = ContinuousClock.now + limit
+        while ContinuousClock.now < end, !done(model.textLines) {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
     private func waitForScreen(upTo limit: Duration, _ done: @escaping ([String]) -> Bool) async {
         let end = ContinuousClock.now + limit
         while ContinuousClock.now < end, !done(model.frame.textLines) {
@@ -3144,7 +3198,10 @@ private struct QuestionCard: View {
             }
             if allowsText {
                 if let answer {
-                    Text(answer).font(.callout).foregroundStyle(palette.secondary)
+                    // Only a typed answer: a picked option already shows checked above.
+                    if !Self.answered(answer, options: options, numbered: numbered) {
+                        Text(answer).font(.callout).foregroundStyle(palette.secondary)
+                    }
                 } else {
                     Text("Or answer in your own words")
                         .font(.footnote)
@@ -3176,6 +3233,13 @@ private struct QuestionCard: View {
         .padding(12)
         .sensoryFeedback(.impact(weight: .light), trigger: sent)
         .background(palette.codeBackground.opacity(0.6), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    /// The reply is one of the options (rather than words of the user's own).
+    static func answered(_ reply: String, options: [String], numbered: Bool) -> Bool {
+        options.indices.contains { i in
+            matches(reply, option: options[i], letter: numbered ? "\(i + 1)" : String(UnicodeScalar(UInt8(65 + min(i, 25)))))
+        }
     }
 
     /// The reply picked this option: its text, or just its letter ("B", "b)").

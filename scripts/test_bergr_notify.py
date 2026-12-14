@@ -1,6 +1,6 @@
 #!/usr/bin/env python3 -I
 """Tests for bergr/Push/bergr-notify.py. Run: python3 -I scripts/test_bergr_notify.py"""
-import base64, importlib.util, json, os, subprocess, tempfile, unittest, urllib.error
+import base64, importlib.util, json, os, shutil, subprocess, tempfile, unittest, urllib.error
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -1171,10 +1171,11 @@ class KeepAwakeTests(unittest.TestCase):
         def spawn(cmd):
             self.spawned.append(cmd)
             return FakeChild()
-        return notify.KeepAwake(spawn=spawn, clock=lambda: self.t[0], pid=42, platform=platform)
+        return notify.KeepAwake(spawn=spawn, clock=lambda: self.t[0], pid=42, platform=platform,
+                                lid=lambda: getattr(self, "lid", False))
 
     def test_commands(self):
-        self.assertEqual(notify.keep_awake_command(42, "darwin"), ["caffeinate", "-i", "-w", "42"])
+        self.assertEqual(notify.keep_awake_command(42, "darwin"), ["caffeinate", "-s", "-i", "-w", "42"])
         self.assertEqual(notify.keep_awake_command(42, "linux")[:2], ["systemd-inhibit", "--what=idle:sleep"])
         self.assertIsNone(notify.keep_awake_command(42, "win32"))
 
@@ -1658,6 +1659,84 @@ class WatchdogTests(unittest.TestCase):
         self.assertEqual(calls[0], ["hc", "read", "t1", "--json"])
         self.assertIsNone(notify.screen_digest("t1", lambda a: 1 / 0))
 
+
+
+class LidClosedTests(unittest.TestCase):
+    def test_full_wake_first_only_when_the_lid_is_shut(self):
+        for shut, expected in ((True, [["caffeinate", "-u", "-t", "2"], ["caffeinate", "-s", "-i", "-w", "42"]]),
+                               (False, [["caffeinate", "-s", "-i", "-w", "42"]])):
+            spawned = []
+
+            class Child:
+                def poll(self):
+                    return None
+            k = notify.KeepAwake(spawn=lambda cmd: spawned.append(cmd) or Child(), pid=42, platform="darwin",
+                                 lid=lambda: shut)
+            k.update(1)
+            self.assertEqual(spawned, expected)
+
+    def test_lid_closed_reads_ioreg(self):
+        class R:
+            def __init__(self, out): self.stdout = out
+        self.assertTrue(notify.lid_closed(lambda *a, **k: R('  "AppleClamshellState" = Yes\n')))
+        self.assertFalse(notify.lid_closed(lambda *a, **k: R('  "AppleClamshellState" = No\n')))
+
+
+class BackgroundWorkTests(unittest.TestCase):
+    """v28: a Claude Code waiting on background shells or subagents keeps the machine awake."""
+    def line(self, at, **d):
+        d.setdefault("timestamp", at)
+        return json.dumps(d)
+
+    def test_running_until_notified_or_stopped(self):
+        start = [self.line("2026-12-13T18:00:00Z", type="user", toolUseResult={"isAsync": True, "agentId": "a1"}),
+                 self.line("2026-12-13T18:00:01Z", type="user", toolUseResult={"backgroundTaskId": "b2"}),
+                 self.line("2026-12-13T18:00:02Z", type="user", toolUseResult={"backgroundTaskId": "b3"})]
+        self.assertEqual(set(notify.background_tasks(start)), {"a1", "b2", "b3"})
+        ended = start + [
+            self.line("2026-12-13T19:00:00Z", type="user", message={"role": "user", "content":
+                      "<task-notification><task-id>a1</task-id><status>completed</status></task-notification>"}),
+            self.line("2026-12-13T19:00:01Z", type="user", toolUseResult={"task_id": "b2", "message": "Successfully stopped task: b2"})]
+        self.assertEqual(set(notify.background_tasks(ended)), {"b3"})
+        self.assertEqual(notify.background_tasks(["not json", "{\"backgroundTaskId\": 1"]), {})
+
+    def test_one_notice_ending_several_tasks(self):
+        start = [json.dumps({"timestamp": "2026-06-01T12:00:00Z", "toolUseResult": {"backgroundTaskId": t}})
+                 for t in ("b1", "b2")]
+        note = "<task-notification>\n<task-id>b1</task-id>\n<task-id>b2</task-id>\n<status>completed</status>"
+        ended = start + [json.dumps({"timestamp": "2026-06-01T12:05:00Z",
+                                     "attachment": {"type": "queued_command", "prompt": note}})]
+        self.assertEqual(notify.background_tasks(ended), {})
+
+    def test_claude_background_reads_the_session_and_caps_old_tasks(self):
+        home = tempfile.mkdtemp()
+        os.makedirs(os.path.join(home, ".claude", "sessions"))
+        os.makedirs(os.path.join(home, ".claude", "projects", "p"))
+        with open(os.path.join(home, ".claude", "sessions", "77.json"), "w") as f:
+            json.dump({"sessionId": "s1"}, f)
+        with open(os.path.join(home, ".claude", "projects", "p", "s1.jsonl"), "w") as f:
+            f.write(self.line("2026-12-13T18:00:00Z", type="user", toolUseResult={"isAsync": True, "agentId": "a1"}) + "\n")
+        started = 1797184800  # 2026-12-13T18:00:00Z
+        self.assertTrue(notify.claude_background(77, home, now=started + 3600))
+        self.assertFalse(notify.claude_background(77, home, now=started + notify.BACKGROUND_CAP + 1))
+        self.assertFalse(notify.claude_background(78, home, now=started))
+        # A finish appended later is picked up without re-reading the start.
+        with open(os.path.join(home, ".claude", "projects", "p", "s1.jsonl"), "a") as f:
+            f.write("x" * 300000 + "\n")
+            f.write(self.line("2026-12-13T19:00:00Z", type="user", message={"role": "user", "content":
+                    "<task-notification><task-id>a1</task-id><status>completed</status></task-notification>"}) + "\n")
+        self.assertFalse(notify.claude_background(77, home, now=started + 3600))
+        shutil.rmtree(home)
+
+    def test_working_count_adds_idle_claude_with_background_work(self):
+        terms = {
+            "t1": {"address": "t1", "status": {"state": "working", "app": "codex"}},
+            "t2": {"address": "t2", "status": {"state": "done", "app": "claude-code"}, "foreground": {"pid": 5}},
+            "t3": {"address": "t3", "status": {"state": "idle", "app": "codex"}, "foreground": {"pid": 6}},
+            "m/t4": {"address": "m/t4", "status": {"state": "idle", "app": "claude-code"}, "foreground": {"pid": 5}},
+        }
+        self.assertEqual(notify.working_count(terms, background=lambda pid: pid == 5), 2)
+        self.assertEqual(notify.working_count(terms, background=lambda pid: False), 1)
 
 if __name__ == "__main__":
     unittest.main()

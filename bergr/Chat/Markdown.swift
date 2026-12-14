@@ -64,12 +64,13 @@ struct MarkdownInline: Hashable, ExpressibleByStringLiteral {
                 // Pages on the agent's machine (localhost:3000) open the preview; first, so a
                 // "host:port" isn't taken for a file and line.
                 LocalLinks.link(&piece)
+                WebLinks.link(&piece)
                 FilePathDetector.link(&piece)
             }
             if run.inlinePresentationIntent?.contains(.code) == true {
                 // A short code span stays on one line: its spaces don't break.
                 let chars = String(piece.characters)
-                let fileLink = run.link == nil ? FilePathDetector.ref(chars)?.url : nil
+                let fileLink = run.link == nil ? WebLinks.whole(chars) ?? FilePathDetector.ref(chars)?.url : nil
                 if chars.count <= 40, chars.contains(" ") || chars.contains("-") {
                     // No-break space and no-break hyphen.
                     var unbroken = AttributedString(chars.replacingOccurrences(of: " ", with: "\u{00A0}")

@@ -31,7 +31,7 @@ import urllib.parse
 import urllib.request
 
 # Bumped when the script changes; the app compares it with the installed copy to offer updates.
-VERSION = 27
+VERSION = 30
 CONFIG_PATH = os.path.expanduser("~/.config/bergr/push.json")
 # Windows: child processes (hc, curl, git) get no console window; the helper runs under pythonw.exe,
 # where each console child would otherwise flash a window.
@@ -927,10 +927,22 @@ KEEP_AWAKE_GRACE = 120
 def keep_awake_command(pid, platform=None):
     platform = platform or sys.platform
     if platform == "darwin":
-        return ["caffeinate", "-i", "-w", str(pid)]
+        # -s as well as -i: -i only stops idle sleep, and a Mac with its lid closed (on AC power)
+        # still slept under working agents (v29).
+        return ["caffeinate", "-s", "-i", "-w", str(pid)]
     if platform.startswith("linux"):
         return ["systemd-inhibit", "--what=idle:sleep", "--why=Bergr agents working", "sleep", "infinity"]
     return None
+
+
+def lid_closed(runner=subprocess.run):
+    """A Mac with its lid shut (ioreg's AppleClamshellState)."""
+    try:
+        out = runner(["ioreg", "-r", "-k", "AppleClamshellState", "-d", "1"], capture_output=True,
+                     text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return '"AppleClamshellState" = Yes' in out
 
 
 def keep_awake_wanted(cfg):
@@ -940,19 +952,128 @@ def keep_awake_wanted(cfg):
     return not devices or any(not (isinstance(p, dict) and p.get("keepAwake") is False) for p in prefs)
 
 
-def working_count(terms):
-    return sum(1 for t in terms.values()
-               if isinstance(t.get("status"), dict) and t["status"].get("state") == "working")
+def working_count(terms, background=None):
+    """Terminals at work: herdr's "working", plus (v28) a Claude Code that finished its turn but
+    still runs background shells or subagents. Its turn is over while it waits for them, so herdr
+    says done or idle, and the machine slept under a subagent that ran for an hour."""
+    background = background or claude_background
+    n = 0
+    for t in terms.values():
+        status = t.get("status") if isinstance(t.get("status"), dict) else {}
+        if status.get("state") == "working":
+            n += 1
+            continue
+        fg = t.get("foreground") if isinstance(t.get("foreground"), dict) else {}
+        named = " ".join(str(x or "") for x in (t.get("agent"), status.get("app"), fg.get("name"))).lower()
+        # "machine/t1" is another machine's terminal: its pid means nothing here.
+        if fg.get("pid") and "claude" in named and "/" not in str(t.get("address", "")):
+            try:
+                n += 1 if background(fg["pid"]) else 0
+            except Exception:
+                pass
+    return n
+
+
+# A background task older than this no longer keeps the machine awake: a shell that never ends
+# (a dev server, a forgotten `tail -f`) must not keep it up for good.
+BACKGROUND_CAP = 3 * 3600
+_TASK_NOTE = re.compile(r"((?:<task-id>[^<]+</task-id>\s*)+).*?<status>([^<]+)</status>", re.S)
+_TASK_ID = re.compile(r"<task-id>([^<]+)</task-id>")
+_bg_cache = {}
+
+
+def background_tasks(lines, running=None):
+    """Background shells and subagents a Claude conversation started and hasn't seen end:
+    {task id: start time}. Ended by a <task-notification> or a TaskStop. `running` continues an
+    earlier read."""
+    running = {} if running is None else running
+    for line in lines:
+        if "backgroundTaskId" not in line and "agentId" not in line and "task-id" not in line \
+                and "Successfully stopped" not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        at = d.get("timestamp")
+        try:
+            at = datetime.datetime.fromisoformat(str(at).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            at = time.time()
+        tur = d.get("toolUseResult") if isinstance(d.get("toolUseResult"), dict) else {}
+        if tur.get("backgroundTaskId"):
+            running[str(tur["backgroundTaskId"])] = at
+        if tur.get("isAsync") and tur.get("agentId"):
+            running[str(tur["agentId"])] = at
+        if tur.get("task_id") and str(tur.get("message", "")).startswith("Successfully stopped"):
+            running.pop(str(tur["task_id"]), None)
+        content = (d.get("message") or {}).get("content")
+        texts = [content] if isinstance(content, str) else \
+            [b.get("text") or "" for b in content if isinstance(b, dict)] if isinstance(content, list) else []
+        if isinstance(d.get("attachment"), dict):
+            # The attachment's own strings, not its JSON: json.dumps turns the newlines between
+            # several <task-id>s into "\\n", and then only the first was matched.
+            def strings(v):
+                if isinstance(v, str):
+                    yield v
+                elif isinstance(v, dict):
+                    for x in v.values():
+                        yield from strings(x)
+                elif isinstance(v, list):
+                    for x in v:
+                        yield from strings(x)
+            texts.extend(strings(d["attachment"]))
+        for text in texts:
+            for ids, _status in _TASK_NOTE.findall(text if isinstance(text, str) else ""):
+                for task in _TASK_ID.findall(ids):
+                    running.pop(task.strip(), None)
+    return running
+
+
+def claude_background(pid, home=None, now=None):
+    """Whether this Claude Code still runs a background task started within BACKGROUND_CAP.
+    The whole conversation is read once (a task can start long before the turn ends), then only
+    what was added to it."""
+    now = time.time() if now is None else now
+    base = os.path.join(home or os.path.expanduser("~"), ".claude")
+    key = (pid, home)
+    try:
+        with open(os.path.join(base, "sessions", f"{int(pid)}.json")) as f:
+            sid = json.JSONDecoder().raw_decode(f.read().strip())[0].get("sessionId")
+        if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", sid):
+            return False
+        path = glob.glob(os.path.join(base, "projects", "*", sid + ".jsonl"))[0]
+        size = os.path.getsize(path)
+    except (OSError, ValueError, TypeError, AttributeError, IndexError):
+        return False
+    cached = _bg_cache.get(key)
+    if not cached or cached["path"] != path or size < cached["offset"]:
+        cached = {"path": path, "offset": 0, "running": {}}
+        _bg_cache[key] = cached
+    if size > cached["offset"]:
+        try:
+            with open(path, "rb") as f:
+                f.seek(cached["offset"])
+                data = f.read()
+        except OSError:
+            return False
+        end = data.rfind(b"\n") + 1  # only whole lines; the rest is read next time
+        background_tasks(data[:end].decode("utf-8", "replace").split("\n"), cached["running"])
+        cached["offset"] += end
+    return any(now - at < BACKGROUND_CAP for at in cached["running"].values())
 
 
 class KeepAwake:
-    def __init__(self, spawn=None, clock=time.time, pid=None, platform=None):
+    def __init__(self, spawn=None, clock=time.time, pid=None, platform=None, lid=None):
         self.spawn = spawn or (lambda cmd: subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
                                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                                             **NO_WINDOW))
         self.clock = clock
         self.pid = os.getpid() if pid is None else pid
         self.platform = platform
+        self.lid = lid or lid_closed
         self.child = None
         self.idle_since = None
 
@@ -970,6 +1091,10 @@ class KeepAwake:
                 cmd = keep_awake_command(self.pid, self.platform)
                 if cmd:
                     try:
+                        # Lid shut, the Mac only wakes briefly ("dark wake"), where no assertion keeps it
+                        # up: declaring user activity makes it a full wake that -s then holds (v29).
+                        if (self.platform or sys.platform) == "darwin" and self.lid():
+                            self.spawn(["caffeinate", "-u", "-t", "2"])
                         self.child = self.spawn(cmd)
                     except OSError as e:
                         log(f"cannot keep the machine awake: {e}")

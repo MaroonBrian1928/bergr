@@ -325,8 +325,23 @@ IMAGE_TYPES = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "g
 def linked_images(eid, text):
     """Images a reply links to by a path on this machine (`![..](/tmp/x.png)`, `[..](/tmp/x.png)`),
     which the phone can't open: their contents, as image events after the message."""
+    yield from path_images(eid, LOCAL_IMAGE.findall(text or ""))
+
+
+def sent_file_images(eid, files, cwd=None):
+    """Images among the files of a SendUserFile call (absolute paths, or relative to the session's folder)."""
+    paths = []
+    for f in files if isinstance(files, list) else []:
+        if not isinstance(f, str) or "." not in f.rsplit("/", 1)[-1] \
+                or f.rsplit(".", 1)[1].lower() not in IMAGE_TYPES:
+            continue
+        paths.append(f if f.startswith("/") else os.path.join(cwd, f) if cwd else None)
+    yield from path_images(eid, [p for p in paths if p])
+
+
+def path_images(eid, paths):
     seen = []
-    for path in LOCAL_IMAGE.findall(text or ""):
+    for path in paths:
         if path in seen:
             continue
         seen.append(path)
@@ -978,6 +993,8 @@ class Claude:
                 yield {"t": "tool", "id": block.get("id") or bid,
                        "name": "Script" if block.get("name") == "REPL" else block.get("name") or "tool",
                        "summary": tool_summary(block.get("input"))}
+                if block.get("name") == "SendUserFile" and isinstance(block.get("input"), dict):
+                    yield from sent_file_images(bid, block["input"].get("files"), getattr(self, "cwd", None))
 
     def code_mode_result(self, tid, text, is_error):
         evals = self.__dict__.setdefault("evals", {})

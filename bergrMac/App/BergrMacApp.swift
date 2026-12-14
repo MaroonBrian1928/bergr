@@ -63,6 +63,14 @@ struct BergrMacApp: App {
         }
         .defaultSize(width: 480, height: 560)
 
+        // The year in review (the Wrapped item in the menu).
+        Window("Wrapped", id: "wrapped") {
+            NavigationStack { WrappedScreen(sessions: sessions) }
+                .environment(hosts)
+                .environment(keys)
+        }
+        .defaultSize(width: 440, height: 720)
+
         // One window per agent; opening an agent that has one focuses it, and the windows come
         // back after a relaunch.
         WindowGroup("Agent", for: AgentRef.self) { $ref in

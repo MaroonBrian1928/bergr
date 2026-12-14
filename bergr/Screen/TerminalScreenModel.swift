@@ -334,6 +334,9 @@ final class TerminalScreenModel {
     }
 
     func press(_ key: TerminalKey, modifiers: KeyModifiers = [], text: String? = nil) {
+        #if DEBUG
+        if vt == nil, let fakeInput, key == .enter { return fakeInput(Data("\r".utf8)) }
+        #endif
         guard let vt else { return }
         var modifiers = modifiers
         if controlLatched {
@@ -381,8 +384,20 @@ final class TerminalScreenModel {
 
     @ObservationIgnored private var lastInput: ContinuousClock.Instant?
 
+    #if DEBUG
+    /// UI tests: a made-up screen, and where keys go, with no machine behind it.
+    @ObservationIgnored var fakeInput: ((Data) -> Void)?
+    func showFakeScreen(_ lines: [String]) {
+        textLines = lines
+        menuOpen = AnswerParser.menuOpen(lines)
+    }
+    #endif
+
     private func send(_ data: Data) {
         guard !data.isEmpty else { return }
+        #if DEBUG
+        if let fakeInput { return fakeInput(data) }
+        #endif
         // The first key after a pause is when a dead line matters most: check it now.
         let now = ContinuousClock.now
         if lastInput.map({ now - $0 > .seconds(5) }) ?? true { session?.checkLine() }

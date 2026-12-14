@@ -118,6 +118,26 @@ class ClaudeParse(Base):
         evs = self.parse([block], kind="user")
         self.assertEqual(evs, [{"t": "image", "id": "u1.0", "role": "user", "mime": "image/png", "data": b64(100)}])
 
+    def send_files(self, files, **kw):
+        ns = load("claude", self.home)
+        c = ns["Claude"]()
+        d = {"type": "assistant", "uuid": "u1", "message": {"content": [
+            {"type": "tool_use", "id": "t1", "name": "SendUserFile", "input": {"files": files}}]}}
+        d.update(kw)
+        return [e for e in c.parse(d) if e["t"] == "image"]
+
+    def test_send_user_file_images(self):
+        a, b, c = (os.path.join(self.home, n) for n in ("a.png", "b.txt", "c.GIF"))
+        for p in (a, b, c):
+            open(p, "wb").write(b"x" * 10)
+        evs = self.send_files([a, b, c, os.path.join(self.home, "missing.png"), a])
+        self.assertEqual([(e["id"], e["mime"]) for e in evs], [("u1.0.file1", "image/png"), ("u1.0.file2", "image/gif")])
+
+    def test_send_user_file_relative_to_cwd(self):
+        open(os.path.join(self.home, "r.jpg"), "wb").write(b"x")
+        self.assertEqual(len(self.send_files(["r.jpg"], cwd=self.home)), 1)
+        self.assertEqual(self.send_files(["r.jpg"]), [])
+
     def test_oversized_image_skipped(self):
         big = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64(1_500_001)}}
         ok = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64(1_500_000)}}
