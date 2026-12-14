@@ -8,19 +8,34 @@ import SwiftUI
 struct WrappedStory: View {
     let stats: WrappedStats
     let themes: WrappedThemes?
-    /// Sections scrolled, fractional: 1.5 is halfway from the second to the third.
-    @State private var progress: Double = 0
+
+    // No state here: the sections and the days are built once per stats, not on every scroll frame.
+    var body: some View {
+        StoryScroll(sections: WrappedSections.make(stats, themes: themes), days: YearField.days(stats))
+    }
+}
+
+/// The scroll and what follows it.
+private struct StoryScroll: View {
+    let sections: [WrappedSection]
+    let days: [Int]
     /// Where the color and the dots are: they follow the scroll on a slow spring of their own, so a
     /// quick flick still reads as one deliberate move instead of a fast-forward.
     @State private var backdrop: Double = 0
+    /// Where the ground color is: a quicker spring, so each section's text (its own ink) never
+    /// lands on the previous section's color.
+    @State private var ground: Double = 0
+    /// The section most on screen (for the navigation bar's colors); changes only between sections.
+    @State private var current = 0
     @State private var position: Int?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let sections = WrappedSections.make(stats, themes: themes)
-        let look = Look.at(progress, in: sections)
         ZStack {
-            Backdrop(days: YearField.days(stats), sections: sections, progress: backdrop)
+            Ground(sections: sections, progress: ground)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+            Dots(days: days, sections: sections, progress: backdrop)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
             Grain().ignoresSafeArea().allowsHitTesting(false)
@@ -42,18 +57,22 @@ struct WrappedStory: View {
             .onScrollGeometryChange(for: Double.self) { g in
                 g.containerSize.height > 0 ? Double(g.contentOffset.y + g.contentInsets.top) / g.containerSize.height : 0
             } action: { _, value in
-                progress = max(0, min(Double(sections.count - 1), value))
+                let progress = max(0, min(Double(max(sections.count - 1, 0)), value))
+                let nearest = Int(progress.rounded())
+                if nearest != current { current = nearest }
                 if reduceMotion {
                     backdrop = progress
+                    ground = progress
                 } else {
                     withAnimation(.spring(duration: 1.6, bounce: 0)) { backdrop = progress }
+                    withAnimation(.spring(duration: 0.45, bounce: 0)) { ground = progress }
                 }
             }
         }
-        .foregroundStyle(look.ink)
         #if os(iOS)
         .toolbarBackground(.hidden, for: .navigationBar)
-        .toolbarColorScheme(look.ink == WrappedSections.black ? .light : .dark, for: .navigationBar)
+        .toolbarColorScheme(sections.indices.contains(current) && sections[current].ink == WrappedSections.black ? .light : .dark,
+                            for: .navigationBar)
         #endif
         #if DEBUG
         // Design checks: `BERGR_WRAPPED_BEAT=<n>` opens on section n.
@@ -292,10 +311,12 @@ private struct SectionView: View {
         .padding(.top, low ? 0 : 110)
         .padding(.bottom, low ? 64 : 40)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: low ? .bottom : .center)
-        // Each text layer moves at its own speed (`depth`); the section as a whole fades and blurs.
+        // Its own ink (it fades out before the ground behind it has changed much).
+        .foregroundStyle(section.ink)
+        // Each text layer moves at its own speed (`depth`); the section as a whole fades. (No blur:
+        // blurring a full screen of text every frame is what made the scroll stutter.)
         .scrollTransition(.interactive, axis: .vertical) { view, phase in
             view.opacity(1 - abs(phase.value) * 0.85)
-                .blur(radius: abs(phase.value) * 5)
         }
     }
 }
@@ -309,9 +330,19 @@ extension View {
     }
 }
 
-/// The ground color and the dots at a (fractional) section, interpolated frame by frame while
-/// `progress` animates.
-private struct Backdrop: View, Animatable {
+/// The ground color at a (fractional) section, interpolated frame by frame while it animates.
+private struct Ground: View, Animatable {
+    let sections: [WrappedSection]
+    var progress: Double
+    var animatableData: Double {
+        get { progress }
+        set { progress = newValue }
+    }
+    var body: some View { Look.at(progress, in: sections).ground }
+}
+
+/// The year's dots at a (fractional) section, on their own slower spring.
+private struct Dots: View, Animatable {
     let days: [Int]
     let sections: [WrappedSection]
     var progress: Double
@@ -320,11 +351,7 @@ private struct Backdrop: View, Animatable {
         set { progress = newValue }
     }
     var body: some View {
-        let look = Look.at(progress, in: sections)
-        ZStack {
-            look.ground
-            YearField(days: days, look: look, sections: sections, progress: progress)
-        }
+        YearField(days: days, look: Look.at(progress, in: sections), sections: sections, progress: progress)
     }
 }
 
@@ -612,6 +639,9 @@ private struct Kinetic: ViewModifier {
             return view
                 .scaleEffect(x: 1 - abs(p) * 0.18, y: 1 + abs(p) * 0.9, anchor: p < 0 ? .bottomLeading : .topLeading)
                 .offset(y: p * 30)
+                // A motion blur on the giant type alone: one small layer per section, not the
+                // whole screen of text the section-wide blur used to cost.
+                .blur(radius: abs(p) * 7)
         }
     }
 }

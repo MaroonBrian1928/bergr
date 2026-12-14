@@ -3,6 +3,18 @@ import Testing
 @testable import bergr
 
 struct WrappedThemesTests {
+    @Test func codexEchoesThePromptAndAnswersTwice() throws {
+        // Codex's output: the prompt (with the reply template in it), then the answer, twice.
+        let prompt = WrappedThemes.agentPrompt([("app", ["make it {fast}"])], stats: "1 prompt")
+        let answer = #"{"themes":[{"name":"Your Stopwatch Era","emoji":"⏱️","blurb":"You timed {everything}."}],"projects":{},"persona":{"title":"The Runtime Detective","line":"You check the logs."}}"#
+        let out = "user\n" + prompt + "\nhook: SessionStart\ncodex\n" + answer + "\n" + answer + "\n"
+        let t = try #require(WrappedThemes.parse(out))
+        #expect(t.themes.map(\.name) == ["Your Stopwatch Era"])
+        #expect(t.persona?.title == "The Runtime Detective")
+        // The template alone is not an answer.
+        #expect(WrappedThemes.parse(prompt) == nil)
+    }
+
     @Test func parsesTheJSONOutOfAnAgentsReply() throws {
         let out = """
         Warning: Code Mode isn't available.

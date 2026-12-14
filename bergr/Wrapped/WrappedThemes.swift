@@ -75,11 +75,41 @@ struct WrappedThemes: Codable, Equatable {
     }
 
     /// The JSON object in an agent's reply (it may wrap it in prose or a code fence).
+    /// Codex prints the prompt back first (with the reply's template in it), and may print its
+    /// answer twice: the last whole JSON object that decodes, and isn't the template, wins.
     static func parse(_ output: String) -> WrappedThemes? {
-        guard let a = output.firstIndex(of: "{"), let b = output.lastIndex(of: "}"), a < b else { return nil }
-        guard var t = try? JSONDecoder().decode(WrappedThemes.self, from: Data(output[a...b].utf8)) else { return nil }
-        t.themes = Array(t.themes.filter { !$0.name.isEmpty }.prefix(6))
-        return t.themes.isEmpty && t.persona == nil ? nil : t
+        let chars = Array(output.utf8)
+        var starts: [Int] = []
+        for (i, c) in chars.enumerated() where c == UInt8(ascii: "{") { starts.append(i) }
+        for start in starts.reversed() {
+            guard let end = objectEnd(chars, from: start),
+                  var t = try? JSONDecoder().decode(WrappedThemes.self, from: Data(chars[start...end])) else { continue }
+            t.themes = Array(t.themes.filter { !$0.name.isEmpty && $0.name != "2-4 words" }.prefix(6))
+            if t.persona?.title.contains("<playful") == true { t.persona = nil }
+            if !t.themes.isEmpty || t.persona != nil { return t }
+        }
+        return nil
+    }
+
+    /// Where the JSON object starting at `start` closes (braces inside strings don't count).
+    private static func objectEnd(_ c: [UInt8], from start: Int) -> Int? {
+        var depth = 0, inString = false, escaped = false
+        for i in start..<c.count {
+            let b = c[i]
+            if inString {
+                if escaped { escaped = false } else if b == UInt8(ascii: "\\") { escaped = true } else if b == UInt8(ascii: "\"") { inString = false }
+                continue
+            }
+            switch b {
+            case UInt8(ascii: "\""): inString = true
+            case UInt8(ascii: "{"): depth += 1
+            case UInt8(ascii: "}"):
+                depth -= 1
+                if depth == 0 { return i }
+            default: break
+            }
+        }
+        return nil
     }
 
     private enum CodingKeys: String, CodingKey { case themes, projects, persona, by }
