@@ -160,6 +160,16 @@ struct SettingsView: View {
                         }
                         .frame(minHeight: 44)
                     }
+                    NavigationLink {
+                        WrappedScreen(sessions: sessions)
+                    } label: {
+                        Label {
+                            Text("\(String(WrappedScreen.year)) Wrapped")
+                        } icon: {
+                            SettingsIcon("gift.fill", color: .purple)
+                        }
+                        .frame(minHeight: 44)
+                    }
                 } footer: {
                     Text("Context and plan usage of the agents running on your machines, across machines.")
                 }

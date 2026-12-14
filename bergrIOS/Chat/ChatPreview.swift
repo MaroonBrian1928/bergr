@@ -42,6 +42,7 @@ struct ChatPreviewScreen: View {
                 feed.applyDemo(["t": "question", "id": "preview-question", "title": "Which file should I update?",
                                 "options": [], "async": true, "group": "preview", "index": 0, "count": 1])
             }
+            if UserDefaults.standard.bool(forKey: "bergr.previewClaudeQuestions") { FakeClaudeQuestions.start(feed: feed, model: model) }
             // `-bergr.chatPreviewShort YES`: a conversation shorter than the screen.
             if UserDefaults.standard.bool(forKey: "bergr.chatPreviewShort") {
                 feed.loadItems(Array(feed.items.prefix(2)))
@@ -61,6 +62,62 @@ struct ChatPreviewScreen: View {
                 used += 137
                 feed.loadEvents(feed.items.isEmpty ? [] : [], keepItems: true,
                                 extra: [["t": "usage", "model": "claude-opus-5-5", "used": used, "limit": 200_000]])
+            }
+        }
+    }
+}
+
+/// `-bergr.previewClaudeQuestions YES` (with chatPreviewLive): two of Claude's questions asked
+/// together, behind a made-up terminal that takes 0.6 s to show the next question and drops keys
+/// meanwhile, as a busy one can. Submitting shows "Answers sent: …" with what each got.
+@MainActor enum FakeClaudeQuestions {
+    static let questions: [(title: String, header: String, options: [String])] = [
+        ("What should your Wrapped feel like?", "Feel", ["Your terminal, as art (Recommended)", "Printed year-in-review", "Cinematic motion piece"]),
+        ("Should it use your real prompt text on the cards?", "Your words", ["Yes, quote me", "Numbers only"]),
+    ]
+
+    static func screen(_ i: Int) -> [String] {
+        let rule = String(repeating: "─", count: 50)
+        let q = questions[i]
+        return [rule, " ☐ \(q.header)", "", q.title, ""]
+            + q.options.enumerated().map { n, o in (n == 0 ? "❯ " : "  ") + "\(n + 1). \(o)" }
+            + ["  \(q.options.count + 1). Type something.", rule, "  \(q.options.count + 2). Chat about this", "",
+               "Enter to select · ↑/↓ to navigate · Esc to cancel"]
+    }
+
+    static func start(feed: ChatFeed, model: TerminalScreenModel) {
+        feed.loadItems([])
+        for (i, q) in questions.enumerated() {
+            feed.applyDemo(["t": "question", "id": "toolu_fake-q\(i)", "title": q.title, "options": q.options,
+                            "header": q.header, "keys": true, "group": "toolu_fake", "index": i, "count": questions.count])
+        }
+        var at = 0, busy = false
+        var answers: [String] = []
+        model.showFakeScreen(screen(0))
+        model.fakeInput = { data in
+            let key = String(decoding: data, as: UTF8.self)
+            guard !busy else { return }
+            if at == questions.count {
+                guard key == "\r" else { return }
+                for (i, q) in questions.enumerated() {
+                    feed.applyDemo(["t": "question", "id": "toolu_fake-q\(i)", "title": q.title, "options": q.options,
+                                    "header": q.header, "keys": true, "group": "toolu_fake", "index": i,
+                                    "count": questions.count, "answer": answers[i]])
+                }
+                feed.applyDemo(["t": "msg", "id": "fake-sent", "role": "assistant",
+                                "text": "Answers sent: " + answers.joined(separator: " · ")])
+                model.showFakeScreen(["❯ "])
+                return
+            }
+            guard let n = Int(key), questions[at].options.indices.contains(n - 1) else { return }
+            answers.append(questions[at].options[n - 1])
+            at += 1
+            busy = true
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(600))
+                busy = false
+                model.showFakeScreen(at < questions.count ? screen(at)
+                    : ["Review your answers", "", "Ready to submit your answers?", "", "❯ 1. Submit answers", "  2. Cancel"])
             }
         }
     }

@@ -66,6 +66,7 @@ struct MacCommands: SwiftUI.Commands {
 
         CommandGroup(after: .windowList) {
             Button("Usage") { openWindow(id: "usage") }
+            Button("\(String(WrappedJob.year)) Wrapped") { openWindow(id: "wrapped") }
         }
 
         SidebarCommands()

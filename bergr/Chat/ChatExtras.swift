@@ -101,8 +101,10 @@ struct ImageBubble: View {
     let palette: ChatPalette
     @Environment(\.showImage) private var showImage
     @State private var thumb: PlatformImage?
+    @State private var animation: GIFAnimation?
     @State private var full: PlatformImage?
     @State private var showing = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
@@ -119,7 +121,14 @@ struct ImageBubble: View {
                     let frame = CGSize(width: size.width * scale, height: size.height * scale)
                     ZStack {
                         palette.bubble
-                        if let thumb { Image(platformImage: thumb).resizable() }
+                        if let animation, !reduceMotion {
+                            TimelineView(.animation) { context in
+                                Image(decorative: animation.frame(at: context.date.timeIntervalSinceReferenceDate), scale: 1)
+                                    .resizable()
+                            }
+                        } else if let thumb {
+                            Image(platformImage: thumb).resizable()
+                        }
                     }
                     .frame(width: frame.width, height: frame.height)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -140,7 +149,65 @@ struct ImageBubble: View {
                     .frame(maxWidth: .infinity, alignment: fromUser ? .trailing : .leading)
             }
         }
-        .task(id: data.count) { thumb = await ImageThumbs.thumbnail(data) }
+        .task(id: data.count) {
+            thumb = await ImageThumbs.thumbnail(data)
+            animation = await GIFAnimation.load(data)
+        }
+    }
+}
+
+/// The frames of an animated GIF, downscaled so a long one stays small in memory.
+struct GIFAnimation: Sendable {
+    let frames: [CGImage]
+    /// Seconds each frame shows.
+    let delays: [Double]
+    let duration: Double
+
+    static let maxPixels = 400
+    static let maxFrames = 80
+
+    /// nil unless `data` is a GIF with more than one frame. Past `maxFrames`, every nth frame is
+    /// kept and shows for the delays of the ones it stands for.
+    static func decode(_ data: Data, maxPixels: Int = maxPixels, maxFrames: Int = maxFrames) -> GIFAnimation? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              (CGImageSourceGetType(source) as String?) == "com.compuserve.gif" else { return nil }
+        let count = CGImageSourceGetCount(source)
+        guard count > 1 else { return nil }
+        func delay(_ i: Int) -> Double {
+            let gif = (CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [CFString: Any])?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+            let d = (gif?[kCGImagePropertyGIFUnclampedDelayTime] as? Double) ?? (gif?[kCGImagePropertyGIFDelayTime] as? Double) ?? 0.1
+            return d < 0.02 ? 0.1 : d
+        }
+        let step = max(1, Int((Double(count) / Double(max(maxFrames, 1))).rounded(.up)))
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+        ]
+        var frames: [CGImage] = []
+        var delays: [Double] = []
+        for i in stride(from: 0, to: count, by: step) {
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, i, options as CFDictionary) else { continue }
+            frames.append(image)
+            delays.append((i..<min(i + step, count)).reduce(0) { $0 + delay($1) })
+        }
+        guard frames.count > 1 else { return nil }
+        return GIFAnimation(frames: frames, delays: delays, duration: delays.reduce(0, +))
+    }
+
+    static func load(_ data: Data) async -> GIFAnimation? {
+        await Task.detached(priority: .userInitiated) { decode(data) }.value
+    }
+
+    /// The frame showing `time` seconds in, looping.
+    func frame(at time: Double) -> CGImage {
+        var t = time.truncatingRemainder(dividingBy: max(duration, 0.01))
+        for (i, d) in delays.enumerated() {
+            if t < d { return frames[i] }
+            t -= d
+        }
+        return frames[frames.count - 1]
     }
 }
 
