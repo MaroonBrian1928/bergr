@@ -32,6 +32,7 @@ struct ChatView: View {
     @State private var pushes = 0
     @State private var showingUsage = false
     @State private var showingChanges = false
+    @State private var showingFiles = false
     @State private var openedFile: FileRef?
     @State private var previewing: PreviewItem?
     @State private var lifecycle = AgentLifecycle()
@@ -287,6 +288,11 @@ struct ChatView: View {
                         feed.chosenEffort = effort
                     }
                 }
+            }
+        }
+        .sheet(isPresented: $showingFiles) {
+            FileBrowserSheet(root: feed.agentFolder ?? terminal?.cwd ?? "", session: session) { path in
+                draft += (draft.isEmpty || draft.hasSuffix(" ") ? "" : " ") + path + " "
             }
         }
         .sheet(isPresented: $showingChanges) {
@@ -742,6 +748,7 @@ struct ChatView: View {
                 }
                 .menuIndicator(.hidden)
             }
+            ToolbarItem(placement: .trailingAction) { filesButton }
         #else
             ToolbarItem(placement: .trailingAction) { changesButton }
             ToolbarItem(placement: .trailingAction) { moreMenu }
@@ -776,7 +783,21 @@ struct ChatView: View {
                 searchFocused = true
             },
             usage: { showingUsage = true },
+            canBrowse: canBrowse,
+            files: { showingFiles = true },
             info: { onInfo?() })
+    }
+
+    /// The agent's folder can be browsed: one is known, on a machine that isn't Windows or the demo.
+    private var canBrowse: Bool {
+        !(feed.agentFolder ?? terminal?.cwd ?? "").isEmpty && session?.isWindowsHost != true
+            && session?.host.isDemo != true
+    }
+
+    private var filesButton: some View {
+        Button("Files", systemImage: "folder") { showingFiles = true }
+            .disabled(!canBrowse)
+            .help("Browse the agent's folder")
     }
 
     private var changesButton: some View {
@@ -3398,7 +3419,10 @@ private struct AnswerSlot: View {
         let claude = ChatAgent.detect(terminal) == .claude
         let auth = claude && AnswerParser.showSignedOut(in: model.textLines, status: terminal.status)
         let approval = claude && model.menuOpen && AnswerParser.showsApprovalChoices(in: model.textLines)
-        if (blocked && terminal.status?.kind != "auth") || model.inLogin || auth || approval {
+        if claude, let folder = terminal.labels[NewSession.trustLabel],
+           let steps = AnswerParser.trustSteps(in: model.textLines, folder: folder) {
+            TrustingFolder(model: model, folder: folder, steps: steps, palette: palette).transition(transition)
+        } else if (blocked && terminal.status?.kind != "auth") || model.inLogin || auth || approval {
             CappedHeight(cap: cap) {
                 AnswerCard(status: terminal.status, model: model, palette: palette, scope: scope, demo: demo) { record($0, $1) }
             }
@@ -3408,6 +3432,62 @@ private struct AnswerSlot: View {
             CappedHeight(cap: cap) { MenuCard(model: model, palette: palette) }.transition(transition)
         } else if let offer = AlwaysAllowOffers.shared.current, offer.scope == scope {
             AlwaysAllowBanner(offer: offer, palette: palette).transition(transition)
+        }
+    }
+}
+
+/// Claude Code asks whether to trust the folder picked in New Session: answered Yes, once.
+private struct TrustingFolder: View {
+    let model: TerminalScreenModel
+    let folder: String
+    let steps: Int
+    let palette: ChatPalette
+    /// The automatic answer didn't land: a button does it on a tap instead.
+    @State private var stuck = false
+
+    var body: some View {
+        if stuck {
+            Button("Trust \((folder as NSString).lastPathComponent)", systemImage: "checkmark.shield") {
+                stuck = false  // the label comes back and its task tries again
+            }
+            .buttonStyle(.bordered)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+        } else {
+            label
+        }
+    }
+
+    private var label: some View {
+        Label("Trusting \(folder)", systemImage: "checkmark.shield")
+            .font(.footnote)
+            .foregroundStyle(palette.secondary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            // Once per prompt: keyed by the folder only, so the selection moving doesn't start a
+            // second run that could press Enter again.
+            .task(id: folder) { await answer() }
+    }
+
+    private func answer() async {
+        await model.automate {
+            // Still the same check for the same folder: a late press must not land elsewhere.
+            guard let now = AnswerParser.trustSteps(in: model.textLines, folder: folder) else { return }
+            for _ in 0..<abs(now) {
+                model.press(now < 0 ? .up : .down)
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+            // The redraw comes over the network: wait for Yes to show selected (up to 3 s).
+            for _ in 0..<30 where AnswerParser.trustSteps(in: model.textLines, folder: folder) != 0 {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard AnswerParser.trustSteps(in: model.textLines, folder: folder) == 0 else {
+                stuck = true
+                return
+            }
+            model.press(.enter)
         }
     }
 }
@@ -3506,6 +3586,8 @@ private struct MoreMenuSlot: View {
     @Binding var sendError: String?
     let search: () -> Void
     let usage: () -> Void
+    let canBrowse: Bool
+    let files: () -> Void
     let info: () -> Void
 
     var body: some View {
@@ -3518,7 +3600,8 @@ private struct MoreMenuSlot: View {
             agent: agent, hasUsage: feed.usage != nil || agent == .claude, hasInfo: hasInfo,
             currentMode: PermissionModes.current(agent, in: model.textLines, saved: feed.usage?.mode),
             saved: feed.usage?.mode, canSetMode: canSetMode, canManage: canManage,
-            search: search, usage: usage, permissions: { choosingMode = true }, info: info,
+            search: search, canBrowse: canBrowse, files: files, usage: usage,
+            permissions: { choosingMode = true }, info: info,
             exporting: { ConversationExportButtons(feed: feed, agent: agent) },
             restart: { lifecycle.confirming = .restart }, end: { lifecycle.confirming = .end })
         .equatable()
@@ -3548,6 +3631,8 @@ private struct MoreMenu: View, Equatable {
     let canSetMode: Bool
     let canManage: Bool
     let search: () -> Void
+    let canBrowse: Bool
+    let files: () -> Void
     let usage: () -> Void
     let permissions: () -> Void
     let info: () -> Void
@@ -3558,26 +3643,35 @@ private struct MoreMenu: View, Equatable {
     static func == (a: Self, b: Self) -> Bool {
         a.agent == b.agent && a.hasUsage == b.hasUsage && a.hasInfo == b.hasInfo
             && a.currentMode == b.currentMode && a.saved == b.saved && a.canSetMode == b.canSetMode
-            && a.canManage == b.canManage
+            && a.canManage == b.canManage && a.canBrowse == b.canBrowse
     }
 
     var body: some View {
         Menu {
-            Button("Search", systemImage: "magnifyingglass", action: search)
-            // On the Mac the inspector shows usage and sets the permission mode.
-            #if os(iOS)
-            if hasUsage {
-                Button("Usage", systemImage: "gauge.with.dots.needle.50percent", action: usage)
+            // Finding things: in the conversation, then in the agent's folder.
+            Section {
+                Button("Search", systemImage: "magnifyingglass", action: search)
+                #if os(iOS)
+                Button("Files", systemImage: "folder", action: files).disabled(!canBrowse)
+                #endif
             }
-            // A dialog, not a submenu: a submenu closed whenever the toolbar updated, and that's
-            // every second while an agent works.
-            Button("Permissions" + (currentMode.map { " · \($0)" } ?? ""), systemImage: "lock.shield", action: permissions)
-                .disabled(!canSetMode)
-            #endif
-            if hasInfo {
-                Button("Info", systemImage: "info.circle", action: info)
+            // The session itself: what it costs, what it may do, where it runs.
+            Section {
+                // On the Mac the inspector shows usage and sets the permission mode.
+                #if os(iOS)
+                if hasUsage {
+                    Button("Usage", systemImage: "gauge.with.dots.needle.50percent", action: usage)
+                }
+                // A dialog, not a submenu: a submenu closed whenever the toolbar updated, and that's
+                // every second while an agent works.
+                Button("Permissions" + (currentMode.map { " · \($0)" } ?? ""), systemImage: "lock.shield", action: permissions)
+                    .disabled(!canSetMode)
+                #endif
+                if hasInfo {
+                    Button("Info", systemImage: "info.circle", action: info)
+                }
             }
-            exporting()
+            Section { exporting() }
             if canManage {
                 Divider()
                 if agent != .antigravity {

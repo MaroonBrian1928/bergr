@@ -22,6 +22,9 @@ enum NewSession {
 
     /// Claude Code's Code Mode (it works through one scripting tool), chosen in New Session.
     static let codeModeVariable = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"
+    /// The folder picked in New Session, on the agent's terminal: Claude Code's trust check for
+    /// exactly that folder is answered Yes in the chat (picking it was the say-so).
+    static let trustLabel = "bergr.trust"
     static let codeModeKey = "newSession.codeMode"
 
     /// The command each agent's CLI goes by.
@@ -134,6 +137,7 @@ struct NewSessionView: View {
     /// A plain shell instead of an agent.
     @State private var shell = false
     @State private var folder = ""
+    @State private var pickingFolder = false
     @State private var message = ""
     @State private var starting = false
     @State private var error: String?
@@ -298,6 +302,13 @@ struct NewSessionView: View {
                 .font(.body.monospaced())
                 .noAutocapitalization()
                 .autocorrectionDisabled()
+            if !session.isWindowsHost && !session.host.isDemo {
+                Button("Browse…", systemImage: "folder") { pickingFolder = true }
+                    .macPlainButton()
+                    .sheet(isPresented: $pickingFolder) {
+                        FolderPickerSheet(start: resolvedFolder(session) ?? "~", session: session) { folder = $0 }
+                    }
+            }
             ForEach(recent, id: \.self) { path in
                 Button {
                     folder = path
@@ -413,14 +424,25 @@ struct NewSessionView: View {
         if let hostID, let found = located[hostID] { reconcile(found); return }
         guard let hostID, let session else { return }
         locateFailed[hostID] = nil
-        do {
-            let output = try await session.commandOutput(NewSession.locateCommand)
-            let found = NewSession.parseLocated(output)
-            searchPath[hostID] = NewSession.parsePath(output)
-            located[hostID] = found
-            reconcile(found)
-        } catch {
-            locateFailed[hostID] = error.localizedDescription
+        // A cancelled command isn't a failure: the view's task restarted (the machine changed), or
+        // the connection was still coming up and dropped the command. The first just stops (the new
+        // task asks again); the second asks again here, a few times, before saying anything.
+        for attempt in 0..<6 {
+            do {
+                let output = try await session.commandOutput(NewSession.locateCommand)
+                let found = NewSession.parseLocated(output)
+                searchPath[hostID] = NewSession.parsePath(output)
+                located[hostID] = found
+                reconcile(found)
+                return
+            } catch {
+                if Task.isCancelled { return }
+                guard error is CancellationError, attempt < 5 else {
+                    locateFailed[hostID] = error.localizedDescription
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(500))
+            }
         }
     }
 
@@ -470,6 +492,9 @@ struct NewSessionView: View {
             }
         }
         request.labels = [Terminal.seenLabel: "0", HerdrAppLayout.spaceLabel: HerdrAppLayout.newSpaceID()]
+        if agent == .claude, !shell || resumed != nil, let cwd = request.cwd, !cwd.isEmpty {
+            request.labels?[NewSession.trustLabel] = cwd
+        }
         do {
             let terminal = try await session.run(request)
             if let record { WorktreeRegistry.set(record, host: hostID, address: terminal.address) }
