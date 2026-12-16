@@ -133,7 +133,12 @@ enum AnswerParser {
     /// Claude's last step after several questions: a review with Submit selected. Older versions
     /// ask "Ready to submit your answers?"; newer ones show "Review your answers".
     static func isSubmitReview(_ lines: [String]) -> Bool {
-        lines.contains { $0.contains("Ready to submit your answers?") }
+        // Since 2.1.348 the review is just the answers, then "❯ 1. Submit answers" / "2. Cancel".
+        if lines.contains(where: { clean($0).hasPrefix("❯ 1. Submit answers") }),
+           lines.contains(where: { clean($0) == "2. Cancel" }) {
+            return true
+        }
+        return lines.contains { $0.contains("Ready to submit your answers?") }
             || (lines.contains { $0.contains("Review your answers") }
                 && lines.contains { clean($0).hasPrefix("❯ 1. Submit") })
     }

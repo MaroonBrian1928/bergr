@@ -16,6 +16,9 @@ struct BergrMacApp: App {
         // A write to a pipe whose reader is gone (a local helper that ended) must fail with
         // EPIPE, which the code handles as a dropped line, not kill the app with SIGPIPE.
         signal(SIGPIPE, SIG_IGN)
+        #if DEBUG
+        MainActor.assumeIsolated { WrappedShare.dumpIfAsked() }
+        #endif
         let hosts = HostStore()
         // This Mac comes as a machine on its own when herdr-core is installed here: once, so
         // removing it sticks.

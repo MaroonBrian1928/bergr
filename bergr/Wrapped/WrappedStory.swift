@@ -1,4 +1,6 @@
+import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The year in review as one continuous scroll, in three layers that move at different speeds:
 /// the ground color, which blends from section to section; the year itself, one dot per day,
@@ -11,12 +13,14 @@ struct WrappedStory: View {
 
     // No state here: the sections and the days are built once per stats, not on every scroll frame.
     var body: some View {
-        StoryScroll(sections: WrappedSections.make(stats, themes: themes), days: YearField.days(stats))
+        StoryScroll(stats: stats, themes: themes, sections: WrappedSections.make(stats, themes: themes), days: YearField.days(stats))
     }
 }
 
 /// The scroll and what follows it.
 private struct StoryScroll: View {
+    let stats: WrappedStats
+    let themes: WrappedThemes?
     let sections: [WrappedSection]
     let days: [Int]
     /// Where the color and the dots are: they follow the scroll on a slow spring of their own, so a
@@ -28,6 +32,7 @@ private struct StoryScroll: View {
     /// The section most on screen (for the navigation bar's colors); changes only between sections.
     @State private var current = 0
     @State private var position: Int?
+    @State private var sharing = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -68,6 +73,15 @@ private struct StoryScroll: View {
                     withAnimation(.spring(duration: 0.45, bounce: 0)) { ground = progress }
                 }
             }
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Share", systemImage: "square.and.arrow.up") { sharing = true }
+                    .accessibilityIdentifier("wrapped-share")
+            }
+        }
+        .sheet(isPresented: $sharing) {
+            WrappedShareSheet(stats: stats, sections: sections, days: days, current: current, themes: themes)
         }
         #if os(iOS)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -299,6 +313,7 @@ enum WrappedSections {
 /// The section's text: under the picture when the dots draw one, else centered.
 private struct SectionView: View {
     let section: WrappedSection
+    @Environment(\.wrappedStill) private var still
     var body: some View {
         let low = section.focus.isPicture
         VStack(alignment: .leading, spacing: 0) {
@@ -316,16 +331,23 @@ private struct SectionView: View {
         // Each text layer moves at its own speed (`depth`); the section as a whole fades. (No blur:
         // blurring a full screen of text every frame is what made the scroll stutter.)
         .scrollTransition(.interactive, axis: .vertical) { view, phase in
-            view.opacity(1 - abs(phase.value) * 0.85)
+            view.opacity(still ? 1 : 1 - abs(phase.value) * 0.85)
         }
     }
 }
 
 extension View {
     /// Parallax: moves `points` with the scroll at a section's edge, so layers part as it leaves.
-    fileprivate func depth(_ points: CGFloat) -> some View {
-        scrollTransition(.interactive, axis: .vertical) { view, phase in
-            view.offset(y: phase.value * points)
+    fileprivate func depth(_ points: CGFloat) -> some View { modifier(Depth(points: points)) }
+}
+
+/// Parallax, except in a share image (no scroll there, so it would sit mid-transition).
+private struct Depth: ViewModifier {
+    let points: CGFloat
+    @Environment(\.wrappedStill) private var still
+    func body(content: Content) -> some View {
+        content.scrollTransition(.interactive, axis: .vertical) { view, phase in
+            view.offset(y: still ? 0 : phase.value * points)
         }
     }
 }
@@ -385,6 +407,8 @@ private struct YearField: View {
     let look: Look
     let sections: [WrappedSection]
     let progress: Double
+    /// One still frame, no timeline (for the share image).
+    var still = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     static let perRow = 21
 
@@ -395,9 +419,15 @@ private struct YearField: View {
         // Only while some rain shows: on the section before it (no scroll yet) none does.
         let t = progress - Double(i)
         let raining = !sections.isEmpty && ((sections[i].focus == .rain && t < 0.999) || (sections[j].focus == .rain && t > 0.001))
-        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !raining || reduceMotion)) { timeline in
-            Canvas { ctx, size in
-                draw(&ctx, size, time: reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate)
+        Group {
+            if still {
+                Canvas { ctx, size in draw(&ctx, size, time: 0) }
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !raining || reduceMotion)) { timeline in
+                    Canvas { ctx, size in
+                        draw(&ctx, size, time: reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate)
+                    }
+                }
             }
         }
         .accessibilityHidden(true)
@@ -609,8 +639,9 @@ private struct Count: View {
     init(_ value: Int) { self.value = value }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown = 0
+    @Environment(\.wrappedStill) private var still
     var body: some View {
-        Text(shown.formatted())
+        Text((still ? value : shown).formatted())
             .font(.display(190))
             .monospacedDigit()
             .minimumScaleFactor(0.25).lineLimit(1)
@@ -633,9 +664,10 @@ extension View {
 
 private struct Kinetic: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.wrappedStill) private var still
     func body(content: Content) -> some View {
         content.scrollTransition(.interactive, axis: .vertical) { view, phase in
-            let p = reduceMotion ? 0 : phase.value
+            let p = reduceMotion || still ? 0 : phase.value
             return view
                 .scaleEffect(x: 1 - abs(p) * 0.18, y: 1 + abs(p) * 0.9, anchor: p < 0 ? .bottomLeading : .topLeading)
                 .offset(y: p * 30)
@@ -706,6 +738,7 @@ private struct ProjectList: View {
 private struct SlopStack: View {
     let items: [(String, Int)]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.wrappedStill) private var still
     private static let sizes: [CGFloat] = [70, 52, 44, 38, 32]
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -720,7 +753,7 @@ private struct SlopStack: View {
                 .frame(maxWidth: .infinity, alignment: right ? .trailing : .leading)
                 .rotationEffect(.degrees(right ? 2.5 : -2))
                 .scrollTransition(.interactive, axis: .vertical) { view, phase in
-                    view.offset(x: reduceMotion ? 0 : phase.value * (right ? 220 : -220))
+                    view.offset(x: reduceMotion || still ? 0 : phase.value * (right ? 220 : -220))
                 }
             }
         }
@@ -733,7 +766,9 @@ private struct EraRibbon: View {
     let eras: [(agent: String, from: Int, to: Int)]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var grown = false
+    @Environment(\.wrappedStill) private var still
     var body: some View {
+        let full = grown || still
         let agents = months.keys.sorted { (months[$0]?.reduce(0, +) ?? 0) > (months[$1]?.reduce(0, +) ?? 0) }
         let leads = Dictionary(uniqueKeysWithValues: eras.flatMap { e in (e.from...e.to).map { ($0, e.agent) } })
         VStack(alignment: .leading, spacing: 8) {
@@ -745,7 +780,7 @@ private struct EraRibbon: View {
                             let n = Double(months[a]?[safe: i] ?? 0)
                             RoundedRectangle(cornerRadius: 3, style: .continuous)
                                 .opacity(leads[i] == a ? 1 : 0.18)
-                                .frame(height: max(0, 150 * n / total * (grown ? 1 : 0.02)))
+                                .frame(height: max(0, 150 * n / total * (full ? 1 : 0.02)))
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .bottom)
@@ -847,3 +882,373 @@ enum WrappedFormat {
         }
     }
 }
+
+// MARK: - Sharing
+
+extension EnvironmentValues {
+    /// Drawn once for a share image: numbers show their value instead of counting up.
+    @Entry var wrappedStill = false
+}
+
+/// A story-sized picture of one section, or of the whole year, to post: the section as it shows,
+/// with "Bergr Wrapped" and bergr.dev along the bottom; the share message says the rest.
+enum WrappedShare {
+    static let message = "Check out my Bergr Wrapped! https://bergr.dev"
+    static let size = CGSize(width: 390, height: 844)
+
+    @MainActor static func render<V: View>(_ view: V) -> (png: WrappedPNG, image: Image)? {
+        let renderer = ImageRenderer(content: view.frame(width: size.width, height: size.height))
+        renderer.scale = 3
+        guard let cg = renderer.cgImage, let data = png(cg) else { return nil }
+        return (WrappedPNG(data: data), Image(decorative: cg, scale: 3))
+    }
+
+    private static func png(_ cg: CGImage) -> Data? {
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(dest, cg, nil)
+        return CGImageDestinationFinalize(dest) ? out as Data : nil
+    }
+}
+
+struct WrappedPNG: Transferable {
+    let data: Data
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .png) { $0.data }
+            .suggestedFileName("Bergr Wrapped.png")
+    }
+}
+
+/// The only mark on a share image: bergr.dev, small, bottom right.
+private struct ShareFooter: View {
+    let ink: Color
+    var body: some View {
+        Text("bergr.dev")
+            .font(.caption.weight(.bold))
+            .kerning(0.2)
+            .foregroundStyle(ink.opacity(0.62))
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.horizontal, 22)
+            .padding(.bottom, 22)
+    }
+}
+
+/// One section, still, as a share image.
+private struct SectionShareCard: View {
+    let sections: [WrappedSection]
+    let days: [Int]
+    let index: Int
+    var body: some View {
+        let s = sections[index]
+        ZStack(alignment: .bottom) {
+            s.ground
+            YearField(days: days, look: Look(ground: s.ground, ink: s.ink, accent: s.accent),
+                      sections: sections, progress: Double(index), still: true)
+            Grain()
+            SectionView(section: s).padding(.bottom, 36)
+            ShareFooter(ink: s.ink)
+        }
+        .environment(\.wrappedStill, true)
+    }
+}
+
+/// The ways the whole year fits on one card.
+enum SummaryStyle: String, CaseIterable, Identifiable {
+    /// Top projects beside top themes, the numbers, the persona.
+    case year
+    /// Where the work went: the projects' waffle, their shares, the agents.
+    case projects
+    /// Who you were: the persona, every theme with its line, the numbers.
+    case persona
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .year: "Year"
+        case .projects: "Projects"
+        case .persona: "Persona"
+        }
+    }
+    static func available(_ stats: WrappedStats, _ themes: WrappedThemes?) -> [SummaryStyle] {
+        [.year] + (stats.projects.contains { !$0.path.isEmpty } ? [.projects] : [])
+            + (themes?.persona != nil || themes?.themes.isEmpty == false ? [.persona] : [])
+    }
+}
+
+/// The year on one card, dense like a recap: ranked lists and a grid of numbers. The dots get a
+/// short band at the top and no text over them.
+private struct SummaryShareCard: View {
+    let stats: WrappedStats
+    let themes: WrappedThemes?
+    let style: SummaryStyle
+    let days: [Int]
+    let sections: [WrappedSection]
+
+    private var year: String { String(stats.year) }
+    private var projects: [WrappedStats.Project] { Array(stats.projects.filter { !$0.path.isEmpty }.prefix(5)) }
+    private var projectTotal: Double {
+        Double(max(stats.prompts.in_projects ?? 0, projects.reduce(0) { $0 + $1.prompts }, 1))
+    }
+
+    /// The year's numbers, the ones there are, for the grid.
+    private var numbers: [(String, String)] {
+        let f = stats.fun
+        var out: [(String, String)] = [(stats.prompts.total.formatted(), "prompts")]
+        if f.lines_written > 0 { out.append((f.lines_written.formatted(), "lines of code")) }
+        if let s = stats.longestStreak, s.days > 2 { out.append(("\(s.days) days", "longest streak")) }
+        if let p = stats.peakHour { out.append((WrappedFormat.hour(p), "my hour")) }
+        if let d = stats.busiestDay { out.append((d.count.formatted(), "prompts on \(WrappedFormat.day(d.date))")) }
+        if f.commits > 0 { out.append((f.commits.formatted(), "commits")) }
+        if f.agent_hours >= 1 { out.append((Int(f.agent_hours.rounded()).formatted(), "hours of agent work")) }
+        if f.words > 0 { out.append((f.words.formatted(), "words I wrote")) }
+        return Array(out.prefix(6))
+    }
+
+    var body: some View {
+        let look: (ground: Color, ink: Color, accent: Color) = switch style {
+        case .year: (WrappedSections.black, WrappedSections.white, WrappedSections.lime)
+        case .projects: (WrappedSections.orange, WrappedSections.black, WrappedSections.black)
+        case .persona: (WrappedSections.violet, WrappedSections.white, WrappedSections.lime)
+        }
+        ZStack(alignment: .top) {
+            look.ground
+            Grain()
+            VStack(alignment: .leading, spacing: 0) {
+                switch style {
+                case .year: yearBody(look.ground, look.ink, look.accent)
+                case .projects: projectsBody(look.ground, look.ink, look.accent)
+                case .persona: personaBody(look.ink, look.accent)
+                }
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(look.ink)
+            .padding(.horizontal, 22)
+            .padding(.top, 34)
+            .padding(.bottom, 44)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            ShareFooter(ink: look.ink).frame(maxHeight: .infinity, alignment: .bottom)
+        }
+        .environment(\.wrappedStill, true)
+    }
+
+    /// The dots in a band of their own (the field draws its grid in a third of its height).
+    private func dots(_ ground: Color, _ ink: Color, _ accent: Color, progress: Double, height: CGFloat) -> some View {
+        YearField(days: days, look: Look(ground: ground, ink: ink, accent: accent),
+                  sections: sections, progress: progress, still: true)
+            .frame(width: WrappedShare.size.width, height: height / 0.31)
+            .offset(y: -height / 0.31 * 0.12)
+            .frame(width: WrappedShare.size.width - 44, height: height, alignment: .top)
+            .clipped()
+    }
+
+    private func title(_ text: String) -> some View {
+        Text(text).font(.subheadline.weight(.semibold)).opacity(0.78)
+    }
+
+    private func numberGrid(_ accent: Color, size: CGFloat = 34) -> some View {
+        let items = numbers
+        return Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 12) {
+            ForEach(Array(stride(from: 0, to: items.count, by: 2)), id: \.self) { i in
+                GridRow {
+                    ForEach(i..<min(i + 2, items.count), id: \.self) { j in
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(items[j].0).font(.display(size)).foregroundStyle(accent)
+                                .lineLimit(1).minimumScaleFactor(0.5)
+                            Text(items[j].1).font(.caption.weight(.semibold)).opacity(0.75).lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+        }
+    }
+
+    private func ranked(_ heading: String, _ names: [String], accent: Color) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            title(heading).padding(.bottom, 3)
+            ForEach(names.indices, id: \.self) { i in
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Text("\(i + 1)").font(.display(19)).foregroundStyle(accent).frame(width: 12, alignment: .leading)
+                    Text(names[i]).font(.system(size: 14, weight: .heavy)).lineLimit(1).minimumScaleFactor(0.72)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+
+    @ViewBuilder private func yearBody(_ ground: Color, _ ink: Color, _ accent: Color) -> some View {
+        dots(ground, ink, accent, progress: 0, height: 150)
+        Text("My \(year) with my agents").font(.headline.weight(.semibold)).opacity(0.8).padding(.top, 18)
+        if let persona = themes?.persona {
+            Text(persona.title).font(.display(50)).foregroundStyle(accent)
+                .lineLimit(2).minimumScaleFactor(0.6).padding(.top, 2)
+        }
+        HStack(alignment: .top, spacing: 16) {
+            ranked("Top projects", projects.map { WrappedFormat.name($0.path) }, accent: accent)
+            if let t = themes?.themes, !t.isEmpty {
+                ranked("Top themes", t.prefix(5).map(\.name), accent: accent)
+            }
+        }
+        .padding(.top, 20)
+        numberGrid(accent).padding(.top, 24)
+        let agents = stats.top(stats.prompts.by_agent, 3).filter { $0.1 > 0 }
+        if !agents.isEmpty {
+            Text(agents.map { "\(WrappedFormat.agent($0.0)) \($0.1.formatted())" }.joined(separator: "  ·  "))
+                .font(.caption.weight(.semibold)).opacity(0.7).padding(.top, 18)
+        }
+    }
+
+    @ViewBuilder private func projectsBody(_ ground: Color, _ ink: Color, _ accent: Color) -> some View {
+        let at = sections.firstIndex { if case .shares = $0.focus { true } else { false } } ?? 0
+        dots(ground, ink, accent, progress: Double(at), height: 190)
+        Text("Where my \(year) went").font(.headline.weight(.semibold)).opacity(0.8).padding(.top, 16)
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(projects.indices, id: \.self) { i in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Circle().opacity(WrappedSections.shareLevels[min(i, WrappedSections.shareLevels.count - 1)])
+                        .frame(width: 9, height: 9)
+                    Text(WrappedFormat.name(projects[i].path))
+                        .font(i == 0 ? .display(34) : .system(size: 19, weight: .heavy))
+                        .lineLimit(1).minimumScaleFactor(0.5)
+                    Spacer(minLength: 6)
+                    Text("\(Int((Double(projects[i].prompts) / projectTotal * 100).rounded()))%")
+                        .font(.callout.weight(.bold).monospacedDigit())
+                }
+            }
+            let rest = 1 - projects.reduce(0.0) { $0 + Double($1.prompts) / projectTotal }
+            if rest > 0.005 {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Circle().opacity(0.12).frame(width: 9, height: 9)
+                    Text("Everything else").font(.system(size: 17, weight: .semibold)).opacity(0.8)
+                    Spacer(minLength: 6)
+                    Text("\(Int((rest * 100).rounded()))%").font(.callout.weight(.bold).monospacedDigit())
+                }
+            }
+        }
+        .padding(.top, 8)
+        if let line = themes?.projects[WrappedFormat.name(projects.first?.path ?? "")] {
+            Text(line).font(.footnote.weight(.medium)).opacity(0.85)
+                .lineLimit(3).fixedSize(horizontal: false, vertical: true).padding(.top, 10)
+        }
+        numberGrid(accent, size: 30).padding(.top, 18)
+        let agents = stats.top(stats.prompts.by_agent, 3).filter { $0.1 > 0 }
+        if !agents.isEmpty {
+            Text("With " + agents.map { "\(WrappedFormat.agent($0.0)) \($0.1.formatted())" }.joined(separator: "  ·  "))
+                .font(.caption.weight(.semibold)).opacity(0.75).padding(.top, 16)
+        }
+        if stats.projects.count(where: { !$0.path.isEmpty }) > projects.count {
+            Text("…and \(stats.projects.count(where: { !$0.path.isEmpty }) - projects.count) more projects")
+                .font(.caption.weight(.semibold)).opacity(0.75).padding(.top, 4)
+        }
+    }
+
+    @ViewBuilder private func personaBody(_ ink: Color, _ accent: Color) -> some View {
+        Text("In \(year), I was").font(.headline.weight(.semibold)).opacity(0.8)
+        if let persona = themes?.persona {
+            Text(persona.title).font(.display(64)).foregroundStyle(accent)
+                .lineLimit(2).minimumScaleFactor(0.5).lineSpacing(-10).padding(.top, 2)
+            Text(persona.line).font(.footnote.weight(.medium)).opacity(0.86)
+                .lineLimit(4).fixedSize(horizontal: false, vertical: true).padding(.top, 8)
+        }
+        let t = Array((themes?.themes ?? []).prefix(5))
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(t.indices, id: \.self) { i in
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(t[i].name).font(.display(26)).lineLimit(1).minimumScaleFactor(0.6)
+                    Text(t[i].blurb).font(.caption.weight(.medium)).opacity(0.78).lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .padding(.top, 18)
+        numberGrid(accent, size: 28).padding(.top, 18)
+    }
+}
+
+/// Pick the card you're on or the summary, see it, share it.
+private struct WrappedShareSheet: View {
+    let stats: WrappedStats
+    let sections: [WrappedSection]
+    let days: [Int]
+    let current: Int
+    let themes: WrappedThemes?
+    /// nil: the card you're on; else a summary.
+    @State private var summary: SummaryStyle?
+    @State private var rendered: (png: WrappedPNG, image: Image)?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                Picker("Share", selection: $summary) {
+                    Text("This card").tag(SummaryStyle?.none)
+                    ForEach(SummaryStyle.available(stats, themes)) { s in Text(s.label).tag(SummaryStyle?.some(s)) }
+                }
+                .pickerStyle(.segmented)
+                Group {
+                    if let rendered {
+                        rendered.image.resizable().scaledToFit()
+                            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                            .shadow(radius: 12, y: 4)
+                    } else {
+                        ProgressView()
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let rendered {
+                    ShareLink(item: rendered.png, message: Text(WrappedShare.message),
+                              preview: SharePreview("My Bergr Wrapped", image: rendered.image)) {
+                        Label("Share Image", systemImage: "square.and.arrow.up")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("wrapped-share-image")
+                }
+            }
+            .padding()
+            .navigationTitle("Share Wrapped")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+            }
+        }
+        .task(id: summary) {
+            rendered = nil
+            if let summary {
+                rendered = WrappedShare.render(SummaryShareCard(stats: stats, themes: themes, style: summary,
+                                                                days: days, sections: sections))
+            } else if sections.indices.contains(current) {
+                rendered = WrappedShare.render(SectionShareCard(sections: sections, days: days, index: current))
+            }
+        }
+    }
+}
+
+#if DEBUG
+extension WrappedShare {
+    /// Design checks: `BERGR_WRAPPED_SHARE_DUMP=<saved wrapped.json>` and
+    /// `BERGR_WRAPPED_SHARE_OUT=<dir>` write every share image there as PNGs, then quit.
+    @MainActor static func dumpIfAsked() {
+        let env = ProcessInfo.processInfo.environment
+        guard let input = env["BERGR_WRAPPED_SHARE_DUMP"], let out = env["BERGR_WRAPPED_SHARE_OUT"] else { return }
+        struct Saved: Codable { var year: Int; var stats: String; var themes: WrappedThemes? }
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: input)),
+              let saved = try? JSONDecoder().decode(Saved.self, from: data),
+              let stats = try? JSONDecoder().decode(WrappedStats.self, from: Data(saved.stats.utf8)) else { exit(2) }
+        let sections = WrappedSections.make(stats, themes: saved.themes), days = YearField.days(stats)
+        let dir = URL(fileURLWithPath: out)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for s in SummaryStyle.available(stats, saved.themes) {
+            let r = render(SummaryShareCard(stats: stats, themes: saved.themes, style: s, days: days, sections: sections))
+            try? r?.png.data.write(to: dir.appendingPathComponent("summary-\(s.rawValue).png"))
+        }
+        for i in sections.indices {
+            let r = render(SectionShareCard(sections: sections, days: days, index: i))
+            try? r?.png.data.write(to: dir.appendingPathComponent("card-\(i).png"))
+        }
+        exit(0)
+    }
+}
+#endif

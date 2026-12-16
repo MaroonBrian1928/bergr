@@ -87,6 +87,8 @@ struct ChatView: View {
     @State private var seenMessages = 0
     /// Options picked on Claude's question cards, until the conversation records the answers.
     @State private var questionPicks: [String: String] = [:]
+    /// The options checked on a multi-select question's card, in order (its pick is them joined).
+    @State private var questionChecks: [String: [String]] = [:]
     /// The next send goes out as a new message even while Codex has a question open.
     @State private var sendAsNewMessage = false
     @State private var questionSending: Set<String> = []
@@ -1033,13 +1035,25 @@ struct ChatView: View {
         sendQuestionPicks(group: info.group)
     }
 
+    /// A multi-select question's checked options, sent as one answer: each box is toggled to
+    /// match in the terminal, then → moves on.
+    private func pickMany(_ choices: [String], in options: [String], question id: String, info: ChatFeed.QuestionInfo) {
+        let checked = options.prefix(9).filter(choices.contains)
+        guard !checked.isEmpty, canType else { return }
+        if model.watching { model.setWatching(false) }
+        questionChecks[id] = checked
+        questionPicks[id] = checked.joined(separator: ", ")
+        sendQuestionPicks(group: info.group)
+    }
+
     /// The questions asked together with this group, in order, with their picks.
     private func questionQueue(group: String?) -> [QuestionQueue.Question] {
         feed.items.compactMap { item -> (Int, QuestionQueue.Question)? in
             guard case let .question(title, options) = item.kind, let info = feed.questionInfo[item.id],
                   info.keys, !info.codexAsync, info.group == group, info.answer == nil else { return nil }
             return (info.index, QuestionQueue.Question(id: item.id, title: title, options: options,
-                                                       pick: questionPicks[item.id], sent: questionSent.contains(item.id)))
+                                                       pick: questionPicks[item.id], sent: questionSent.contains(item.id),
+                                                       multi: info.multi, picks: questionChecks[item.id] ?? []))
         }
         .sorted { $0.0 < $1.0 }.map(\.1)
     }
@@ -1070,6 +1084,15 @@ struct ChatView: View {
                         questionSent.insert(id)
                         let before = model.textLines
                         model.type(String(number))
+                        await waitForLines(upTo: .seconds(3)) { $0 != before }
+                    case let .toggle(number):
+                        let before = model.textLines
+                        model.type(String(number))
+                        await waitForLines(upTo: .seconds(3)) { $0 != before }
+                    case let .advance(id):
+                        questionSent.insert(id)
+                        let before = model.textLines
+                        model.press(.right)
                         await waitForLines(upTo: .seconds(3)) { $0 != before }
                     case .submit:
                         model.press(.enter)
@@ -1132,7 +1155,7 @@ struct ChatView: View {
     private var openClaudeQuestion: (id: String, info: ChatFeed.QuestionInfo)? {
         guard state == "blocked",
               let last = feed.items.last(where: { if case .question = $0.kind { return true }; return false }),
-              let info = feed.questionInfo[last.id], info.keys, !info.codexAsync, info.answer == nil,
+              let info = feed.questionInfo[last.id], info.keys, !info.codexAsync, !info.multi, info.answer == nil,
               questionPicks[last.id] == nil else { return nil }
         let after = feed.items.drop { $0.id != last.id }.dropFirst()
         guard !after.contains(where: { if case .user = $0.kind { return true }; return false }) else { return nil }
@@ -1535,7 +1558,8 @@ struct ChatView: View {
                     QuestionCard(title: title, options: options, details: info.details, header: info.header,
                                  numbered: !info.codexAsync, answer: key.answer, palette: palette,
                                  enabled: key.canType && !key.earlierOpen && !key.waiting,
-                                 allowsText: true) { choice in
+                                 allowsText: !(info.multi && !info.codexAsync), multi: info.multi && !info.codexAsync,
+                                 chooseMany: { pickMany($0, in: options, question: item.id, info: info) }) { choice in
                         if info.codexAsync {
                             answerCodexQuestion(choice, title: title, id: item.id)
                         } else if options.contains(choice) {
@@ -3128,8 +3152,13 @@ private struct QuestionCard: View {
     let palette: ChatPalette
     let enabled: Bool
     var allowsText = false
+    /// Claude's multiSelect: taps check options, and Next sends them all.
+    var multi = false
+    var chooseMany: (([String]) -> Void)? = nil
     let choose: (String) -> Void
     @State private var response = ""
+    /// A multi-select card's checked options, before Next.
+    @State private var checked: [String] = []
     /// The option just tapped, until the answer shows: it says "Sending…" meanwhile.
     @State private var sending: String?
     /// Counts answers sent, for the haptic.
@@ -3150,10 +3179,18 @@ private struct QuestionCard: View {
             }
             ForEach(Array(options.enumerated()), id: \.offset) { index, option in
                 let letter = numbered ? "\(index + 1)" : String(UnicodeScalar(UInt8(65 + min(index, 25))))
-                let picked = answer.map { Self.matches($0, option: option, letter: letter) } ?? false
+                let picked = multi
+                    ? (answer.map { Self.multiAnswer($0, options: options).contains(option) } ?? checked.contains(option))
+                    : (answer.map { Self.matches($0, option: option, letter: letter) } ?? false)
                 let isSending = answer == nil && sending == option
                 let (label, recommended) = Self.recommendation(option)
-                Button { pick(option) } label: {
+                Button {
+                    if multi {
+                        if let at = checked.firstIndex(of: option) { checked.remove(at: at) } else { checked.append(option) }
+                    } else {
+                        pick(option)
+                    }
+                } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text(letter).font(.footnote.weight(.semibold).monospaced())
                             .foregroundStyle(picked ? palette.onAccentFill.opacity(0.8) : palette.secondary)
@@ -3196,6 +3233,31 @@ private struct QuestionCard: View {
                 .disabled(answer != nil || !enabled || sending != nil)
                 .opacity(answer != nil && !picked ? 0.5 : 1)
             }
+            if multi, answer == nil {
+                Button {
+                    guard sending == nil, !checked.isEmpty else { return }
+                    sending = "\u{1}next"
+                    sent += 1
+                    chooseMany?(options.filter(checked.contains))
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .seconds(8))
+                        if answer == nil { sending = nil }
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text(checked.isEmpty ? "Pick one or more" : "Next (\(checked.count) picked)")
+                            .font(.callout.weight(.semibold))
+                        if sending != nil { ProgressView().controlSize(.small).accessibilityLabel("Sending") }
+                    }
+                    .foregroundStyle(checked.isEmpty ? palette.secondary : palette.onAccent)
+                    .frame(maxWidth: .infinity, minHeight: PlatformMetrics.controlHeight)
+                    .background(checked.isEmpty ? palette.bubble : palette.accent,
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(PressStyle())
+                .disabled(!enabled || checked.isEmpty || sending != nil)
+                .accessibilityIdentifier("question-multi-next")
+            }
             if allowsText {
                 if let answer {
                     // Only a typed answer: a picked option already shows checked above.
@@ -3233,6 +3295,24 @@ private struct QuestionCard: View {
         .padding(12)
         .sensoryFeedback(.impact(weight: .light), trigger: sent)
         .background(palette.codeBackground.opacity(0.6), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    /// A multi-select answer ("Makers, Lookers") as the options it names, in the options' order.
+    /// Options can hold commas themselves, so it matches whole labels rather than splitting.
+    static func multiAnswer(_ reply: String, options: [String]) -> [String] {
+        // Read left to right, taking the longest option that ends at ", " or the end: "Red, green"
+        // is one option when it is one, not "Red" and something else.
+        var rest = Substring(reply.trimmingCharacters(in: .whitespacesAndNewlines))
+        var found: Set<String> = []
+        while !rest.isEmpty {
+            guard let o = options.sorted(by: { $0.count > $1.count }).first(where: { o in
+                rest.hasPrefix(o) && (rest.count == o.count || rest.dropFirst(o.count).hasPrefix(", "))
+            }) else { break }
+            found.insert(o)
+            rest = rest.dropFirst(o.count)
+            if rest.hasPrefix(", ") { rest = rest.dropFirst(2) }
+        }
+        return options.filter(found.contains)
     }
 
     /// The reply is one of the options (rather than words of the user's own).

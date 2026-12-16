@@ -341,6 +341,47 @@ class ClaudeQuestions(Base):
         answered = {e["id"]: e["answer"] for e in evs if e["t"] == "question"}
         self.assertEqual(answered, {"toolu_q-q0": "Blue", "toolu_q-q1": "Small"})
 
+    def test_code_mode_question_cards_from_the_script(self):
+        # Code Mode asks from inside a REPL script; once answered, Claude Code logs the call again
+        # as its own AskUserQuestion (repl_…) with the answers, which must not add a second set.
+        ns = load("claude", self.home)
+        c = ns["Claude"]()
+        code = ("const r = await tools.AskUserQuestion({questions: [\n"
+                "  {question: 'Who opens it?', header: 'Audience', multiSelect: true, options: [\n"
+                "    {label: 'Makers', description: \"People who'll print it.\"},\n"
+                "    {label: `Lookers`, description: 'Just \\'looking\\''},\n  ]},\n"
+                "  {question: 'How built?', header: 'Stack', multiSelect: false, options: [\n"
+                "    {label: 'Static HTML (Recommended)', description: 'No server'}, // plain\n"
+                "    {label: 'A framework', description: 'Astro'},\n  ]},\n]});\nJSON.stringify(r)")
+        evs = list(c.parse({"type": "assistant", "uuid": "a", "message": {"content": [
+            {"type": "tool_use", "id": "toolu_s", "name": "REPL", "input": {"code": code}}]}}))
+        cards = [e for e in evs if e["t"] == "question"]
+        self.assertEqual([(e["id"], e["title"], e["options"], e["multi"]) for e in cards],
+                         [("toolu_s-a0-q0", "Who opens it?", ["Makers", "Lookers"], True),
+                          ("toolu_s-a0-q1", "How built?", ["Static HTML (Recommended)", "A framework"], False)])
+        self.assertEqual(cards[0]["details"], ["People who'll print it.", "Just 'looking'"])
+        self.assertTrue(any(e["t"] == "tool" and e["id"] == "toolu_s" for e in evs))
+        qs = [{"question": "Who opens it?", "multiSelect": True, "options": [{"label": "Makers"}, {"label": "Lookers"}]},
+              {"question": "How built?", "multiSelect": False, "options": [{"label": "Static HTML (Recommended)"}, {"label": "A framework"}]}]
+        evs = list(c.parse({"type": "assistant", "uuid": "v", "message": {"model": "<synthetic>", "content": [
+            {"type": "tool_use", "id": "repl_1", "name": "AskUserQuestion", "input": {"questions": qs}}]}}))
+        self.assertEqual([e for e in evs if e["t"] == "question"], [])
+        evs = list(c.parse({"type": "user", "uuid": "w", "toolUseResult": {"answers": {
+            "Who opens it?": "Makers, Lookers", "How built?": "Static HTML (Recommended)"}},
+            "message": {"content": [{"type": "tool_result", "tool_use_id": "repl_1", "content": ""}]}}))
+        self.assertEqual({e["id"]: e["answer"] for e in evs if e["t"] == "question"},
+                         {"toolu_s-a0-q0": "Makers, Lookers", "toolu_s-a0-q1": "Static HTML (Recommended)"})
+
+    def test_code_mode_question_from_a_variable_is_skipped(self):
+        ns = load("claude", self.home)
+        self.assertEqual(ns["code_mode_questions"]("await tools.AskUserQuestion({questions: qs})"), [])
+        self.assertEqual(ns["code_mode_questions"]("tools.AskUserQuestion({questions: [{question: `a ${x}`}]})"), [])
+        code = ("// tools.AskUserQuestion({questions: [{question: 'Go?', options: [{label: 'Old'}]}]})\n"
+                "/* tools.AskUserQuestion({questions: [{question: 'Go?'}]}) */\n"
+                "const url = 'http://x//y';\n"
+                "await tools.AskUserQuestion({questions: [{question: 'Go?', options: [{label: 'New'}]}]})")
+        self.assertEqual(ns["code_mode_questions"](code), [[{"question": "Go?", "options": [{"label": "New"}]}]])
+
     def test_declined_question_closes(self):
         ns = load("claude", self.home)
         c = ns["Claude"]()

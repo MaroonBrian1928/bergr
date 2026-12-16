@@ -60,6 +60,65 @@ struct QuestionQueueTests {
     }
 }
 
+/// Claude 2.1.348's multi-select questions: a number only toggles a box, → moves on, and the
+/// review is just the answers over "❯ 1. Submit answers" / "2. Cancel".
+struct MultiSelectQuestionTests {
+    typealias Q = QuestionQueue.Question
+    static let rule = String(repeating: "─", count: 100)
+
+    static func multi(_ title: String, _ options: [String], checked: Set<Int> = [], tabs: String = "Ask  Audience   Stack   Submit") -> [String] {
+        var rows = [rule, "  " + tabs, "", "  " + title]
+        for (i, o) in (options + ["Type something else"]).enumerated() {
+            rows.append((i == 0 ? "  ❯ " : "    ") + "\(i + 1). [\(checked.contains(i + 1) ? "✔" : " ")] \(o)")
+            rows.append("           about \(o)")
+        }
+        return rows + ["       Next", "", "  ↑/↓ to navigate · ←/→ to switch · space to toggle · esc to cancel"]
+    }
+
+    static func single(_ title: String, _ options: [String]) -> [String] {
+        var rows = [rule, "  Ask  Audience ✔   Stack   Submit", "", "  " + title]
+        for (i, o) in (options + ["Type something else"]).enumerated() {
+            rows.append((i == 0 ? "  ❯ " : "    ") + "\(i + 1). \(o)")
+        }
+        return rows + ["", "  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel"]
+    }
+
+    let review = [rule, "  Ask  Audience ✔   Stack ✔   Submit", "", "  Audience:  Makers, Lookers",
+                  "  Stack:     Static HTML", "", "  ❯ 1. Submit answers", "    2. Cancel", "",
+                  "  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel"]
+
+    var audience: Q { Q(id: "m-q0", title: "Who usually opens a link?", options: ["Makers", "Lookers", "Future me"],
+                       pick: "Makers, Lookers", multi: true, picks: ["Makers", "Lookers"]) }
+    var stack: Q { Q(id: "m-q1", title: "How should pages be built?", options: ["Static HTML", "Framework"], pick: "Static HTML") }
+
+    @Test func togglesEachPickedBoxThenMovesOn() {
+        let a = audience, b = stack
+        let opts = a.options
+        #expect(QuestionQueue.next(screen: Self.multi(a.title, opts), questions: [a, b]) == .toggle(1))
+        #expect(QuestionQueue.next(screen: Self.multi(a.title, opts, checked: [1]), questions: [a, b]) == .toggle(2))
+        #expect(QuestionQueue.next(screen: Self.multi(a.title, opts, checked: [1, 2]), questions: [a, b]) == .advance(id: "m-q0"))
+        // A box checked that wasn't picked gets unchecked.
+        #expect(QuestionQueue.next(screen: Self.multi(a.title, opts, checked: [1, 2, 3]), questions: [a, b]) == .toggle(3))
+    }
+
+    @Test func singleSelectAfterMultiTypesItsNumber() {
+        var a = audience; a.sent = true
+        #expect(QuestionQueue.next(screen: Self.single(stack.title, stack.options), questions: [a, stack]) == .type(1, id: "m-q1"))
+    }
+
+    @Test func newReviewScreenSubmits() {
+        var a = audience; a.sent = true
+        var b = stack; b.sent = true
+        #expect(AnswerParser.isSubmitReview(review))
+        #expect(QuestionQueue.next(screen: review, questions: [a, b]) == .submit)
+    }
+
+    @Test func notPickedYetWaits() {
+        var a = audience; a.pick = nil; a.picks = []
+        #expect(QuestionQueue.next(screen: Self.multi(a.title, a.options), questions: [a, stack]) == .wait)
+    }
+}
+
 #if DEBUG && os(iOS)
 @MainActor struct FakeQuestionScreenTests {
     @Test func queueReadsTheFakeScreen() {
