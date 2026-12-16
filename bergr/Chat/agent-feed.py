@@ -492,6 +492,157 @@ def code_mode_call(src):
 
 
 CM_DISPATCHED = re.compile(r"\(dispatched #(\d+)\)$")
+CM_ASK = re.compile(r"\bAskUserQuestion\s*\(\s*\{")
+
+
+def js_literal(src, at):
+    """The JavaScript object/array literal at src[at] (Code Mode scripts write
+    tools.AskUserQuestion({questions: [...]})) as Python values, and where it ends. Strings in
+    any quotes, bare keys, trailing commas; anything else (a variable, ${} in a template, a call)
+    raises ValueError."""
+    n = len(src)
+
+    def ws(i):
+        while i < n:
+            if src[i].isspace():
+                i += 1
+            elif src.startswith("//", i):
+                j = src.find("\n", i)
+                i = n if j < 0 else j + 1
+            elif src.startswith("/*", i):
+                j = src.find("*/", i + 2)
+                if j < 0:
+                    raise ValueError("comment")
+                i = j + 2
+            else:
+                break
+        return i
+
+    def string(i):
+        q = src[i]
+        out, i = [], i + 1
+        esc = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
+        while i < n:
+            c = src[i]
+            if c == q:
+                return "".join(out), i + 1
+            if q == "`" and c == "$" and src.startswith("${", i):
+                raise ValueError("template")
+            if c == "\\":
+                d = src[i + 1] if i + 1 < n else ""
+                if d == "u" and src.startswith("{", i + 2):
+                    j = src.index("}", i + 3)
+                    out.append(chr(int(src[i + 3:j], 16)))
+                    i = j + 1
+                    continue
+                if d == "u":
+                    out.append(chr(int(src[i + 2:i + 6], 16)))
+                    i += 6
+                    continue
+                if d == "x":
+                    out.append(chr(int(src[i + 2:i + 4], 16)))
+                    i += 4
+                    continue
+                if d == "\n":
+                    i += 2
+                    continue
+                out.append(esc.get(d, d))
+                i += 2
+                continue
+            out.append(c)
+            i += 1
+        raise ValueError("string")
+
+    def value(i):
+        i = ws(i)
+        if i >= n:
+            raise ValueError("end")
+        c = src[i]
+        if c == "{":
+            obj, i = {}, ws(i + 1)
+            while src[i] != "}":
+                if src[i] in "'\"`":
+                    k, i = string(i)
+                else:
+                    m = re.compile(r"[A-Za-z_$][\w$]*").match(src, i)
+                    if not m:
+                        raise ValueError("key")
+                    k, i = m.group(0), m.end()
+                i = ws(i)
+                if src[i] != ":":
+                    raise ValueError("shorthand")
+                obj[k], i = value(i + 1)
+                i = ws(i)
+                if src[i] == ",":
+                    i = ws(i + 1)
+                elif src[i] != "}":
+                    raise ValueError("object")
+            return obj, i + 1
+        if c == "[":
+            arr, i = [], ws(i + 1)
+            while src[i] != "]":
+                v, i = value(i)
+                arr.append(v)
+                i = ws(i)
+                if src[i] == ",":
+                    i = ws(i + 1)
+                elif src[i] != "]":
+                    raise ValueError("array")
+            return arr, i + 1
+        if c in "'\"`":
+            return string(i)
+        for word, v in (("true", True), ("false", False), ("null", None)):
+            if src.startswith(word, i) and not re.match(r"[\w$]", src[i + len(word):i + len(word) + 1]):
+                return v, i + len(word)
+        m = re.compile(r"-?\d+(\.\d+)?").match(src, i)
+        if m:
+            return float(m.group(0)) if m.group(1) else int(m.group(0)), m.end()
+        raise ValueError("value")
+
+    try:
+        return value(at)
+    except IndexError:
+        raise ValueError("end")
+
+
+def js_uncommented(src):
+    """The script with its // and /* */ comments blanked out (same length, strings kept), so a
+    commented-out call isn't read as one the script makes."""
+    out, i, n = list(src), 0, len(src)
+    while i < n:
+        c = src[i]
+        if c in "'\"`":
+            i += 1
+            while i < n and src[i] != c:
+                i += 2 if src[i] == "\\" else 1
+            i += 1
+        elif src.startswith("//", i):
+            j = src.find("\n", i)
+            j = n if j < 0 else j
+            out[i:j] = " " * (j - i)
+            i = j
+        elif src.startswith("/*", i):
+            j = src.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out[i:j] = [ch if ch == "\n" else " " for ch in src[i:j]]
+            i = j
+        else:
+            i += 1
+    return "".join(out)
+
+
+def code_mode_questions(code):
+    """The question lists of the AskUserQuestion calls a Code Mode script makes, in order."""
+    out = []
+    code = js_uncommented(code or "")
+    for m in CM_ASK.finditer(code):
+        try:
+            arg, _ = js_literal(code, m.end() - 1)
+        except (ValueError, OverflowError):
+            continue
+        if isinstance(arg, dict) and isinstance(arg.get("questions"), list):
+            out.append(arg["questions"])
+    return out
 CM_EVENT = re.compile(r"<event\b([^>]*)>(.*?)</event>", re.S)
 CM_ATTR = re.compile(r'(\w[\w-]*)="([^"]*)"')
 CM_PART = re.compile(r"<(?:log|result|error)>(.*?)</(?:log|result|error)>", re.S)
@@ -948,53 +1099,75 @@ class Claude:
                 yield from claude_tool_images(bid, block.get("content"))
             elif t == "tool_use" and block.get("name") == "AskUserQuestion" \
                     and isinstance((block.get("input") or {}).get("questions"), list):
-                # Its questions as cards: each option is picked in the terminal by its number,
-                # and the cards come in order (the terminal asks them one after another).
-                asked = []
-                for qi, q in enumerate(block["input"]["questions"]):
-                    if not isinstance(q, dict) or not q.get("question"):
-                        continue
-                    opts = [o for o in q.get("options") or [] if isinstance(o, dict) and o.get("label")]
-                    asked.append({"t": "question", "id": f"{block.get('id') or bid}-q{qi}", "title": q["question"],
-                                  "options": [o["label"] for o in opts],
-                                  "details": [o.get("description") or "" for o in opts],
-                                  "header": q.get("header") if isinstance(q.get("header"), str) else "",
-                                  "keys": True, "multi": bool(q.get("multiSelect")),
-                                  "group": block.get("id") or bid, "index": qi, "count": len(block["input"]["questions"])})
-                if not hasattr(self, "asked"):
-                    self.asked = {}
-                self.asked[block.get("id") or bid] = asked
-                yield from asked
+                yield from self.ask(block.get("id") or bid, block["input"]["questions"])
             elif t == "tool_use" and block.get("name") == "TodoWrite" \
                     and isinstance((block.get("input") or {}).get("todos"), list):
                 yield plan_event([(x.get("content"), x.get("status")) for x in block["input"]["todos"]
                                   if isinstance(x, dict)])
             elif t == "tool_use":
-                key = call_key(block)
-                if not hasattr(self, "calls"):
-                    self.calls = {}
-                self.calls[block.get("id") or bid] = (key, block)
-                # The same call again after a block: approved (in /permissions, or as a new rule).
-                done = getattr(self, "blocked", {}).pop(key, None)
-                if done:
-                    yield {k: v for k, v in done.items() if k != "key"} | {"retried": True}
-                if block.get("name") == "Bash" and isinstance(block.get("input"), dict):
-                    inp = block["input"]
-                    if not hasattr(self, "bash"):
-                        self.bash = {}
-                    self.bash[block.get("id") or bid] = (inp.get("description") or inp.get("command") or "")[:160]
-                if block.get("name") in ("REPL", "Poll"):
-                    if not hasattr(self, "code_mode"):
-                        self.code_mode = {}
-                    self.code_mode[block.get("id") or bid] = block["name"]
-                    # A Poll only waits: what it brings back goes to the scripts it reports on.
-                    if block["name"] == "Poll":
-                        continue
-                yield {"t": "tool", "id": block.get("id") or bid,
-                       "name": "Script" if block.get("name") == "REPL" else block.get("name") or "tool",
-                       "summary": tool_summary(block.get("input"))}
-                if block.get("name") == "SendUserFile" and isinstance(block.get("input"), dict):
-                    yield from sent_file_images(bid, block["input"].get("files"), getattr(self, "cwd", None))
+                yield from self.tool_use(block, bid)
+
+    def ask(self, gid, questions, script=False):
+        """AskUserQuestion's questions as cards: each option is picked in the terminal by its
+        number, and the cards come in order (the terminal asks them one after another).
+
+        Code Mode asks from inside a script, so the cards come from the script's code
+        (`code_mode` asks under the script's id); once answered, Claude Code logs the call again
+        as its own AskUserQuestion (id `repl_…`) with the answers. That one takes over the cards
+        already shown for the same questions instead of adding a second set."""
+        if not hasattr(self, "asked"):
+            self.asked = {}
+        pending = self.__dict__.setdefault("script_asked", {})
+        sig = json.dumps([q.get("question") for q in questions if isinstance(q, dict)])
+        if str(gid).startswith("repl_") and pending.get(sig):
+            self.asked[gid] = pending[sig].pop(0)
+            return
+        asked = []
+        for qi, q in enumerate(questions):
+            if not isinstance(q, dict) or not q.get("question"):
+                continue
+            opts = [o for o in q.get("options") or [] if isinstance(o, dict) and o.get("label")]
+            asked.append({"t": "question", "id": f"{gid}-q{qi}", "title": q["question"],
+                          "options": [o["label"] for o in opts],
+                          "details": [o.get("description") or "" for o in opts],
+                          "header": q.get("header") if isinstance(q.get("header"), str) else "",
+                          "keys": True, "multi": bool(q.get("multiSelect")),
+                          "group": gid, "index": qi, "count": len(questions)})
+        self.asked[gid] = asked
+        if script:
+            pending.setdefault(sig, []).append(asked)
+        yield from asked
+        return asked
+
+    def tool_use(self, block, bid):
+        key = call_key(block)
+        if not hasattr(self, "calls"):
+            self.calls = {}
+        self.calls[block.get("id") or bid] = (key, block)
+        # The same call again after a block: approved (in /permissions, or as a new rule).
+        done = getattr(self, "blocked", {}).pop(key, None)
+        if done:
+            yield {k: v for k, v in done.items() if k != "key"} | {"retried": True}
+        if block.get("name") == "Bash" and isinstance(block.get("input"), dict):
+            inp = block["input"]
+            if not hasattr(self, "bash"):
+                self.bash = {}
+            self.bash[block.get("id") or bid] = (inp.get("description") or inp.get("command") or "")[:160]
+        if block.get("name") in ("REPL", "Poll"):
+            if not hasattr(self, "code_mode"):
+                self.code_mode = {}
+            self.code_mode[block.get("id") or bid] = block["name"]
+            # A Poll only waits: what it brings back goes to the scripts it reports on.
+            if block["name"] == "Poll":
+                return
+        yield {"t": "tool", "id": block.get("id") or bid,
+               "name": "Script" if block.get("name") == "REPL" else block.get("name") or "tool",
+               "summary": tool_summary(block.get("input"))}
+        if block.get("name") == "REPL" and isinstance(block.get("input"), dict):
+            for n, questions in enumerate(code_mode_questions(block["input"].get("code"))):
+                yield from self.ask(f"{block.get('id') or bid}-a{n}", questions, script=True)
+        if block.get("name") == "SendUserFile" and isinstance(block.get("input"), dict):
+            yield from sent_file_images(bid, block["input"].get("files"), getattr(self, "cwd", None))
 
     def code_mode_result(self, tid, text, is_error):
         evals = self.__dict__.setdefault("evals", {})

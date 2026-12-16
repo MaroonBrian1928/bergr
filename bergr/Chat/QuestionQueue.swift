@@ -12,11 +12,20 @@ nonisolated enum QuestionQueue {
         var pick: String?
         /// Its number was typed into the terminal.
         var sent = false
+        /// A multi-select question: `picks` are its checked options, and the terminal moves on
+        /// with → once the boxes on screen match them (a number only toggles a box there).
+        var multi = false
+        var picks: [String] = []
     }
 
     enum Step: Equatable {
         /// Type this number: it answers the question with this id.
         case type(Int, id: String)
+        /// Type this number on a multi-select question: it toggles that box, and the question
+        /// stays on screen.
+        case toggle(Int)
+        /// Every box of this multi-select question is as picked: → moves on to the next one.
+        case advance(id: String)
         /// The review screen, every question answered: Return submits.
         case submit
         /// Nothing to do until the screen or the picks change.
@@ -29,9 +38,30 @@ nonisolated enum QuestionQueue {
             return questions.allSatisfy(\.sent) ? .submit : .wait
         }
         guard let shown = shownQuestion(screen: screen, questions: questions),
-              let pick = shown.pick, !shown.sent,
-              let at = shown.options.firstIndex(of: pick), at < 9 else { return .wait }
+              shown.pick != nil, !shown.sent else { return .wait }
+        if shown.multi {
+            let menu = AnswerParser.choices(in: Array(screen.suffix(40)))
+            for (i, option) in shown.options.enumerated() where i < 9 {
+                guard let row = menu.first(where: { $0.number == i + 1 }),
+                      let checked = checkbox(row.label)?.checked else { return .wait }
+                if checked != shown.picks.contains(option) { return .toggle(i + 1) }
+            }
+            return .advance(id: shown.id)
+        }
+        guard let pick = shown.pick, let at = shown.options.firstIndex(of: pick), at < 9 else { return .wait }
         return .type(at + 1, id: shown.id)
+    }
+
+    /// A multi-select row's box: "[ ] Makers" or "[✔] Makers" (also ☐/☒ styles).
+    static func checkbox(_ label: String) -> (checked: Bool, label: String)? {
+        let t = label.trimmingCharacters(in: .whitespaces)
+        for (mark, checked) in [("[ ]", false), ("☐", false), ("☒", true), ("☑", true)] where t.hasPrefix(mark) {
+            return (checked, String(t.dropFirst(mark.count)).trimmingCharacters(in: .whitespaces))
+        }
+        if t.hasPrefix("["), let close = t.firstIndex(of: "]"), t.distance(from: t.startIndex, to: close) <= 3 {
+            return (true, String(t[t.index(after: close)...]).trimmingCharacters(in: .whitespaces))
+        }
+        return nil
     }
 
     /// The question the terminal is asking: the first one not typed yet whose options are the
@@ -41,7 +71,7 @@ nonisolated enum QuestionQueue {
         guard !menu.isEmpty else { return nil }
         let matching = questions.filter { q in
             q.options.indices.allSatisfy { i in
-                menu.contains { $0.number == i + 1 && same($0.label, q.options[i]) }
+                menu.contains { $0.number == i + 1 && same(checkbox($0.label)?.label ?? $0.label, q.options[i]) }
             }
         }
         let text = words(screen.joined(separator: " "))

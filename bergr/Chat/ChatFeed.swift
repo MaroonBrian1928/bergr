@@ -213,6 +213,8 @@ final class ChatFeed {
         var count = 1
         var answer: String?
         var codexAsync = false
+        /// Claude's multiSelect: several options can be checked, then it moves on.
+        var multi = false
     }
     private(set) var questionInfo: [String: QuestionInfo] = [:]
     /// The backlog is in: items that arrive from now on are live.
@@ -764,6 +766,7 @@ final class ChatFeed {
                 if let c = event["count"] as? Int { info.count = c }
                 if let a = event["answer"] as? String { info.answer = a }
                 if let a = event["async"] as? Bool { info.codexAsync = a }
+                if let m = event["multi"] as? Bool { info.multi = m }
                 if questionInfo[id] != info { questionInfo[id] = info }
             }
         } else if type == "blocked" {
