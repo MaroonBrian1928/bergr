@@ -69,7 +69,7 @@ struct FileViewerSheet: View {
 }
 
 /// The file's lines, monospaced with line numbers like the diff view, the named line highlighted.
-private struct FileLinesView: View {
+struct FileLinesView: View {
     let lines: [String]
     let truncated: Bool
     let highlight: Int?

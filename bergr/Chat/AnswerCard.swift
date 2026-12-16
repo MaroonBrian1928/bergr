@@ -231,6 +231,22 @@ enum AnswerParser {
         return t.count >= 10 && t.allSatisfy { "─━═▔▁-".contains($0) }
     }
 
+    /// Claude Code's folder check at start ("Accessing workspace:", the folder, then
+    /// "❯ No, exit" / "Yes, I trust this folder", unnumbered): arrow presses from the selected row
+    /// to Yes, when the folder it names is exactly `folder`.
+    static func trustSteps(in lines: [String], folder: String) -> Int? {
+        let text = lines.map(clean)
+        guard let at = text.firstIndex(where: { $0.lowercased().hasPrefix("accessing workspace") }),
+              let shown = text[(at + 1)...].first(where: { !$0.isEmpty }) else { return nil }
+        // Only the exact folder (Claude Code writes it in full): a "~/…" form isn't matched, as
+        // the machine's home isn't known here.
+        guard shown == folder,
+              let yes = text.lastIndex(where: { $0.trimmingPrefix("❯").trimmingCharacters(in: .whitespaces)
+                  .lowercased().hasPrefix("yes, i trust this folder") }),
+              let selected = text[at...].firstIndex(where: { $0.hasPrefix("❯") }) else { return nil }
+        return yes - selected
+    }
+
     static func clean(_ line: String) -> String {
         var chars = Substring(line)
         while let f = chars.first, f.isWhitespace || borders.contains(f) { chars = chars.dropFirst() }
