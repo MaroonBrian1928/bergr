@@ -255,6 +255,9 @@ final class ChatFeed {
     /// Antigravity's status line is turned off (its /statusline toggle): the model, effort and
     /// permission mode can't be read from the screen then.
     private(set) var statusLineOff = false
+    /// The conversation's own file on the machine (Claude's or Codex's JSONL, Antigravity's
+    /// SQLite database), for Hand Off.
+    private(set) var transcriptPath: String?
     /// A newer Claude Code is installed on the machine than this conversation runs (`/update`
     /// restarts into it): the installed version, else nil.
     private(set) var newerAgent: String?
@@ -527,6 +530,7 @@ final class ChatFeed {
                         working[at].kind = .imageOnDemand(size: size, width: w, height: h, fromUser: user, fetching: false)
                     }
                 case "reset":
+                    transcriptPath = nil  // the new conversation's comes right after
                     sawConversation = true
                     cursor = nil
                     // The transcript's file name: the conversation's id, for `claude --resume`.
@@ -559,6 +563,8 @@ final class ChatFeed {
                                            note: $0["note"] as? String, efforts: $0["efforts"] as? [String] ?? [],
                                            defaultEffort: $0["default_effort"] as? String)
                     }
+                case "transcript":
+                    transcriptPath = event["path"] as? String
                 case "statusline":
                     statusLineOff = (event["on"] as? Bool) == false
                 case "cwd":

@@ -343,8 +343,10 @@ struct ScheduleRunner {
     let address: String
     let windows: Bool
     let machine: String
-    /// The machine's push helper can send it (24+).
+    /// The machine's push helper can send it (24+), as far as the app already knows.
     let helperReady: Bool
+    /// Asks the machine for its helper's version when the app doesn't know it.
+    var helperVersion: () async -> Int? = { nil }
     let run: (PushRegistration.RemoteCommand) async throws -> String
 }
 
@@ -353,9 +355,16 @@ struct ScheduleRunner {
 struct LimitBar: View {
     let reset: Date
     let scheduler: ScheduleRunner?
+    /// Opens Hand Off (another agent continues now); nil where it isn't offered.
+    var handOff: (() -> Void)? = nil
     @Binding var draft: String
     let palette: ChatPalette
     @State private var scheduled: ScheduledSend.Entry?
+    /// The helper turned out new enough when asked (the app hadn't checked it).
+    @State private var probedReady = false
+    @State private var probed = false
+    /// The machine couldn't be asked for its helper's version.
+    @State private var probeFailed = false
     @State private var busy = false
     @State private var error: String?
 
@@ -374,25 +383,25 @@ struct LimitBar: View {
                     Spacer(minLength: 4)
                     Button("Cancel") { change(nil) }.disabled(busy)
                 } else {
-                    Text("Limit reached · resets \(Self.time(reset))").lineLimit(1)
-                    Spacer(minLength: 4)
-                    if let scheduler, scheduler.helperReady {
-                        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-                        Button(text.isEmpty ? "Continue Then" : "Send This Then") {
-                            change(ScheduledSend.Entry(id: UUID().uuidString, address: scheduler.address,
-                                                       at: ScheduledSend.sendTime(resetsAt: reset).timeIntervalSince1970,
-                                                       text: text.isEmpty ? ScheduledSend.defaultText : text))
-                            if !text.isEmpty { draft = "" }
+                    // Two actions on a narrow phone: the reset time keeps its own row.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            Text("Limit reached · resets \(Self.time(reset))").lineLimit(1).fixedSize()
+                            Spacer(minLength: 4)
+                            actions
                         }
-                        .fontWeight(.semibold)
-                        .disabled(busy)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Limit reached · resets \(Self.time(reset))").lineLimit(1)
+                            HStack(spacing: 14) { actions }
+                        }
                     }
                 }
             }
             if let error {
                 Text(error).foregroundStyle(palette.secondary)
-            } else if let scheduler, !scheduler.helperReady {
-                Text("Update the push helper on \(scheduler.machine) to send something when it resets.")
+            } else if let scheduler, !ready, probed {
+                Text(probeFailed ? "Couldn't check the push helper on \(scheduler.machine)."
+                     : "Update the push helper on \(scheduler.machine) to send something when it resets.")
                     .foregroundStyle(palette.secondary)
             }
         }
@@ -403,11 +412,37 @@ struct LimitBar: View {
         .background(palette.codeBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .padding(.horizontal, 12)
         .task(id: scheduler?.address) {
-            guard let scheduler, scheduler.helperReady,
+            if let scheduler, !scheduler.helperReady {
+                let version = await scheduler.helperVersion()
+                probedReady = (version ?? 0) >= ScheduledSend.minHelperVersion
+                probeFailed = version == nil
+                probed = true
+            }
+            guard let scheduler, ready,
                   let out = try? await scheduler.run(ScheduledSend.command(windows: scheduler.windows)) else { return }
             scheduled = ScheduledSend.pending(in: out, address: scheduler.address)
         }
     }
+
+    @ViewBuilder private var actions: some View {
+        if let scheduler, ready {
+            let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            Button(text.isEmpty ? "Continue Then" : "Send This Then") {
+                change(ScheduledSend.Entry(id: UUID().uuidString, address: scheduler.address,
+                                           at: ScheduledSend.sendTime(resetsAt: reset).timeIntervalSince1970,
+                                           text: text.isEmpty ? ScheduledSend.defaultText : text))
+                if !text.isEmpty { draft = "" }
+            }
+            .fontWeight(.semibold)
+            .disabled(busy)
+            .fixedSize()
+        }
+        if let handOff {
+            Button("Hand Off", action: handOff).disabled(busy).fixedSize()
+        }
+    }
+
+    private var ready: Bool { scheduler.map { $0.helperReady || probedReady } ?? false }
 
     private func change(_ entry: ScheduledSend.Entry?) {
         guard let scheduler else { return }

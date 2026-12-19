@@ -2,6 +2,7 @@
 # the coding agent in one terminal and streams it as normalized JSON lines on stdout:
 #   {"t":"reset","agent":..,"session":..}   a (new) conversation starts; drop what you have
 #   {"t":"statusline","on":..}              Antigravity's status line was turned on or off
+#   {"t":"transcript","path":..}            the conversation's own file on the machine (Hand Off)
 #   {"t":"msg","id":..,"role":"user"|"assistant","text":..}   upsert by id
 #   {"t":"tool","id":..,"name":..,"summary":..}               upsert by id
 #   {"t":"toolout","id":<tool event id>,"text":<last <=12 lines, <=1200 chars of the tool's result>}
@@ -2294,6 +2295,8 @@ def follow_jsonl(source):
                 MODELS_SEEN[2] = 300  # A new conversation: look at the model list again.
                 opening = True
             CURSOR = None
+            # After reset/resume: the app pairs it with the conversation it now shows.
+            emit({"t": "transcript", "path": now})
         if tail:
             events = [ev for d in tail.lines() for ev in timed(d, source.parse(d))]
             later = []
@@ -2440,6 +2443,7 @@ def follow_antigravity(source):
         if now and now != path:
             path, since, history, said_none = now, 0, 0, False
             emit({"t": "reset", "agent": AGENT, "session": os.path.basename(now)})
+            emit({"t": "transcript", "path": now})
             STATE["need_ping"] = True
             MODELS_SEEN[2] = 300  # A new conversation: look at the model list again.
             # A reset clears what the app knows: send the model and mode again.
@@ -2518,7 +2522,28 @@ def once():
     flush()
 
 
+def sweep_handoffs(max_age=86400):
+    """Hand Off's copies and summaries (~/.bergr/handoffs) older than a day go. Run whenever a chat
+    opens, so they don't wait for another hand-off to be cleared."""
+    d = os.path.expanduser("~/.bergr/handoffs")
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return
+    cutoff = time.time() - max_age
+    for name in names:
+        if not name.endswith(".md"):
+            continue
+        p = os.path.join(d, name)
+        try:
+            if os.path.isfile(p) and os.path.getmtime(p) < cutoff:
+                os.remove(p)
+        except OSError:
+            pass
+
+
 def main():
+    sweep_handoffs()
     if ONCE:
         once()
         return

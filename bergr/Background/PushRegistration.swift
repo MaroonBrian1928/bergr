@@ -487,8 +487,26 @@ final class PushRegistration {
         installQueue.enqueue(PendingInstall(session: session, hostName: session.host.name, isUpdate: installed))
     }
 
+    /// The installed helper's version, asked of the machine when this build hasn't checked it (it
+    /// only checks while it owns notifications: Bergr Dev next to Bergr never does). Read-only:
+    /// nothing is installed or updated. Remembered for the rest of the session.
+    /// nil when the machine couldn't be asked, 0 when no helper is installed.
+    func installedHelperVersion(on session: HostSession) async -> Int? {
+        if let known = helperVersion[session.host.id], known >= ScheduledSend.minHelperVersion { return known }
+        // The installer answers {"ok": false, "error": …} when it fails: that's no answer either.
+        guard let status = await Self.helperResult("status", on: session), status["ok"] as? Bool != false else { return nil }
+        guard status["installed"] as? Bool == true, let version = status["version"] as? Int else {
+            helperVersion[session.host.id] = nil
+            return 0
+        }
+        // Only a usable version is kept: an old one may be updated by the other build meanwhile.
+        if version >= ScheduledSend.minHelperVersion { helperVersion[session.host.id] = version }
+        return version
+    }
+
     private func removeHelper(on session: HostSession) async {
         helperState[session.host.id] = nil
+        helperVersion[session.host.id] = nil
         _ = await Self.helperResult("uninstall", on: session)
     }
 
