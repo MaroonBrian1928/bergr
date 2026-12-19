@@ -15,8 +15,9 @@ struct PromptReading: Equatable {
 
     static let maxOptions = 4
 
-    static func read(lines: [String], statusTitle: String?) -> PromptReading {
-        if AnswerParser.loginStep(in: lines) != nil || AnswerParser.needsLogin(in: lines) {
+    static func read(lines: [String], statusTitle: String?, app: String? = nil) -> PromptReading {
+        // Claude Code's sign-in screens; Antigravity has no /login (see showSignedOut).
+        if app != "antigravity", AnswerParser.loginStep(in: lines) != nil || AnswerParser.needsLogin(in: lines) {
             return PromptReading(question: statusTitle ?? "Sign in to continue", options: [], numbered: false)
         }
         let choices = AnswerParser.choices(in: lines)
@@ -197,7 +198,7 @@ enum AnswerNotificationPolicy {
         let asked = request.question.title
         guard asked == status?.msg || asked == status?.title else { return .changed }
         let label = request.question.options[request.index]
-        let reading = PromptReading.read(lines: lines, statusTitle: status?.title)
+        let reading = PromptReading.read(lines: lines, statusTitle: status?.title, app: status?.app)
         // A numbered (or ❯-cursor) menu: Yes is the first option starting with "Yes" (not "don't
         // ask again"), No the first starting with "No"; answered like the answer cards do.
         if request.question.keys, reading.numbered {

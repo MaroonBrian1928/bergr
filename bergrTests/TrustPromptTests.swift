@@ -31,6 +31,22 @@ struct TrustPromptTests {
         #expect(AnswerParser.trustSteps(in: s, folder: "/tmp/cmp3") == 0)
     }
 
+    // Antigravity CLI 1.6.1 asks the same, with `>` on Yes from the start.
+    @Test func antigravityPrompt() {
+        let agy = [
+            "Accessing workspace:", "", "/tmp/agytest", "", "Do you trust the contents of this project?", "",
+            "Antigravity CLI requires permission to read, edit, and execute files here.", "",
+            "> Yes, I trust this folder", "  No, exit", "", "  ↑/↓ Navigate · enter Confirm",
+        ]
+        #expect(AnswerParser.trustSteps(in: agy, folder: "/tmp/agytest") == 0)
+        var down = agy
+        down[8] = "  Yes, I trust this folder"; down[9] = "> No, exit"
+        #expect(AnswerParser.trustSteps(in: down, folder: "/tmp/agytest") == -1)
+        var noted = agy
+        noted[6] = "→ Antigravity CLI requires permission to read, edit, and execute files here."
+        #expect(AnswerParser.trustSteps(in: noted, folder: "/tmp/agytest") == 0)
+    }
+
     @Test func homeWrittenWithTildeIsLeftAlone() {
         var s = screen
         s[3] = " ~/src/app"

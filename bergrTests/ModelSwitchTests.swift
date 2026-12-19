@@ -15,6 +15,39 @@ struct ModelSwitchTests {
         #expect(status.effort == "medium")
     }
 
+    // Antigravity CLI 1.6.1: new model names (one without a vendor word) and an xhigh effort.
+    @Test @MainActor func readsAntigravity161StatusLine() throws {
+        let helium = try #require(AntigravityStatus.read(["? for shortcuts      auto · Gemini Helium · medium"]))
+        #expect(helium.model == "Gemini Helium" && helium.effort == "medium")
+        let opus = try #require(AntigravityStatus.read(["esc to cancel     plan · Claude Opus 5.5 · high"]))
+        #expect(opus.model == "Claude Opus 5.5" && opus.effort == "high")
+        #expect(PermissionModes.current(.antigravity, in: ["? for shortcuts   auto · Gemini Neon · xhigh"]) == "Auto")
+        #expect(AntigravityStatus.read(["  ↑/↓ Navigate · enter Select · tab Complete"]) == nil)
+        #expect(AntigravityStatus.read(["Risk · high"]) == nil)
+        let orch = try #require(AntigravityStatus.read(["? for shortcuts      auto · Orchestrator · Gemini Carbon · high"]))
+        #expect(orch.model == "Orchestrator (Carbon)" && orch.effort == nil)
+        let orchDefault = try #require(AntigravityStatus.read(["? for shortcuts      Orchestrator · Gemini Neon · high"]))
+        #expect(orchDefault.model == "Orchestrator (Neon)")
+        #expect(PermissionModes.current(.antigravity, in: ["? for shortcuts   auto · Orchestrator · Gemini Carbon · high"]) == "Auto")
+        #expect(AntigravityStatus.split("Orchestrator (Neon)") == ("Orchestrator", "Neon"))
+        #expect(AntigravityStatus.planner(["▸ Planner   ◂ [Gemini Carbon] ▸      2 of 3    Effort"]) == "Gemini Carbon")
+        #expect(AntigravityStatus.read(["  The plan · step two · high"]) == nil)
+    }
+
+    @Test func antigravity161PickerRows() {
+        let screen = [
+            "Switch Model", "", "  Search:", "          ────────────────────", "",
+            "  Gemini Neon", "  Gemini Carbon", "> Gemini Helium     (current)", "  Gemini Hydrogen",
+            "  Orchestrator", "  Claude Opus 5.5", "  Claude Sonnet 5.5", "",
+            "  Effort  ◂      ●━━━━━━━━━━◉──────────○──────────○      ▸",
+            "                low      medium      high       xhigh",
+        ]
+        let rows = AntigravityStatus.pickerRows(screen)
+        #expect(rows.map(\.name) == ["Gemini Neon", "Gemini Carbon", "Gemini Helium", "Gemini Hydrogen",
+                                     "Orchestrator", "Claude Opus 5.5", "Claude Sonnet 5.5"])
+        #expect(rows.firstIndex(where: \.selected) == 2)
+    }
+
     @Test func ignoresLinesWithoutAModel() {
         #expect(AntigravityStatus.read(["a · b", "nothing here"]) == nil)
     }

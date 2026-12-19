@@ -42,6 +42,9 @@ enum AnswerParser {
     }
 
     static func showSignedOut(in lines: [String], status: TerminalStatus?) -> Bool {
+        // Claude Code's sign-in (/login): Antigravity signs in with Google and has no /login, so
+        // its screen or an "auth" status must not bring up Claude's sign-in card.
+        if status?.app == "antigravity" { return false }
         if needsLogin(in: lines) { return true }
         // The host's auth status can lag behind a successful login. Use it only
         // while the terminal hasn't drawn anything we can inspect.
@@ -126,7 +129,10 @@ enum AnswerParser {
         return recent.contains("Rewind") && recent.contains { $0.lowercased().hasPrefix("esc to cancel") }
     }
 
-    private static let menuFooters = ["esc to close", "esc to cancel", "esc to go back", "esc back", "esc exit"]
+    private static let menuFooters = ["esc to close", "esc to cancel", "esc to go back", "esc back", "esc exit",
+                                      // Antigravity CLI 1.6.1's panels ("Keyboard: ↑/↓ Navigate  enter Save  esc Close";
+                                      // /hooks has no Esc hint at all).
+                                      "esc close", "esc cancel", "esc go back", "↑/↓ navigate · enter select"]
 
     /// A slash-command menu (/model, /resume, /mcp, /config, /permissions ...) is open: one of its
     /// footers is in the last few non-empty lines. A cheap text check, run on every redraw.
@@ -231,8 +237,8 @@ enum AnswerParser {
         return t.count >= 10 && t.allSatisfy { "─━═▔▁-".contains($0) }
     }
 
-    /// Claude Code's folder check at start ("Accessing workspace:", the folder, then
-    /// "❯ No, exit" / "Yes, I trust this folder", unnumbered): arrow presses from the selected row
+    /// Claude Code's and Antigravity's folder check at start ("Accessing workspace:", the folder,
+    /// then "❯ No, exit" / "Yes, I trust this folder", unnumbered; Antigravity marks with `>`): arrow presses from the selected row
     /// to Yes, when the folder it names is exactly `folder`.
     static func trustSteps(in lines: [String], folder: String) -> Int? {
         let text = lines.map(clean)
@@ -241,9 +247,9 @@ enum AnswerParser {
         // Only the exact folder (Claude Code writes it in full): a "~/…" form isn't matched, as
         // the machine's home isn't known here.
         guard shown == folder,
-              let yes = text.lastIndex(where: { $0.trimmingPrefix("❯").trimmingCharacters(in: .whitespaces)
-                  .lowercased().hasPrefix("yes, i trust this folder") }),
-              let selected = text[at...].firstIndex(where: { $0.hasPrefix("❯") }) else { return nil }
+              let yes = text.lastIndex(where: { String($0.drop(while: { "❯>".contains($0) }))
+                  .trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("yes, i trust this folder") }),
+              let selected = text[(at + 1)...].firstIndex(where: { $0.hasPrefix("❯") || $0.hasPrefix(">") }) else { return nil }
         return yes - selected
     }
 

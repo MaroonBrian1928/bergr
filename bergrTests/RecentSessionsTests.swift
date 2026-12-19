@@ -19,7 +19,7 @@ struct RecentSessionsTests {
                 == ["/bin/claude", "--resume", "a1-b2"])
         #expect(RecentSessions.resumeArgv(agent: .codex, path: "/bin/codex", id: "019a-xyz")
                 == ["/bin/codex", "resume", "019a-xyz"])
-        #expect(RecentSessions.resumeArgv(agent: .antigravity, path: "/bin/agy", id: "x") == nil)
+        #expect(RecentSessions.resumeArgv(agent: .antigravity, path: "/bin/agy", id: "x") == ["/bin/agy", "--conversation", "x"])
     }
 
     @Test func refusesIdsThatCouldInjectCommands() {

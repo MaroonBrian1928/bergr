@@ -1,6 +1,7 @@
 # Bergr's chat feed: runs on the herdr-core host (over SSH, python3 -I), finds the conversation of
 # the coding agent in one terminal and streams it as normalized JSON lines on stdout:
 #   {"t":"reset","agent":..,"session":..}   a (new) conversation starts; drop what you have
+#   {"t":"statusline","on":..}              Antigravity's status line was turned on or off
 #   {"t":"msg","id":..,"role":"user"|"assistant","text":..}   upsert by id
 #   {"t":"tool","id":..,"name":..,"summary":..}               upsert by id
 #   {"t":"toolout","id":<tool event id>,"text":<last <=12 lines, <=1200 chars of the tool's result>}
@@ -40,7 +41,7 @@
 # The session id comes from the agent's launch command (claude --resume <id>, codex resume <id>).
 # Read-only: it never writes to the agents' files.
 import html
-import base64, datetime, glob, json, math, os, re, sqlite3, subprocess, sys, threading, time
+import base64, datetime, glob, json, math, os, re, shutil, sqlite3, subprocess, sys, threading, time
 
 AGENT, PID, CWD = sys.argv[1], int(sys.argv[2] or 0), sys.argv[3]
 HINT = sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] not in ("", "-") else None
@@ -1791,15 +1792,33 @@ class Antigravity:
 
     def locate(self):
         try:
-            conv = json.load(open(os.path.join(self.base, "cache", "last_conversations.json"))).get(CWD)
+            last = json.load(open(os.path.join(self.base, "cache", "last_conversations.json")))
         except Exception:
-            conv = None
+            last = {}
+        conv = last.get(CWD) if isinstance(last, dict) else None
+        # A resumed conversation (`agy --conversation <id>`): its file predates this process.
+        if HINT:
+            f = os.path.join(self.base, "conversations", f"{HINT}.db")
+            if os.path.exists(f):
+                return f
+        if not hasattr(self, "first_entry"):
+            self.first_entry = conv
+            try:
+                with open(f"/proc/{PID}/cmdline", "rb") as fh:
+                    args = fh.read().split(b"\0")
+            except OSError:
+                args = []
+            self.continued = b"-c" in args or b"--continue" in args
         if conv:
             f = os.path.join(self.base, "conversations", f"{conv}.db")
-            if os.path.exists(f) and fresh(f):
+            # Written since the agent started; or `agy -c`, which continues the folder's entry; or
+            # an entry that changed since (its /resume picker), whose file may not be written yet.
+            if os.path.exists(f) and (fresh(f) or self.continued or conv != self.first_entry):
                 return f
-        dbs = [f for f in glob.glob(os.path.join(self.base, "conversations", "*.db")) if fresh(f)]
-        return max(dbs, key=os.path.getmtime) if dbs else None
+        # Only this folder's conversation, by its entry above: Antigravity writes none until the
+        # first prompt, and meanwhile another agy elsewhere may be writing its own (CLI 1.6.1
+        # updates the entry as it creates the file), so until then there is none.
+        return None
 
     def rows(self, path, since):
         db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
@@ -1947,7 +1966,52 @@ def list_commands():
         for root in (os.path.join(HOME, ".codex"), os.path.join(HOME, ".agents"), os.path.join(CWD, ".codex")):
             for f in sorted(glob.glob(os.path.join(root, "skills", "**", "SKILL.md"), recursive=True)):
                 add("$" + os.path.basename(os.path.dirname(f)), skill_description(f))
+    elif AGENT == "antigravity":
+        for name, desc in AGY_BUILTINS:
+            add(name, desc)
+        for root in (os.path.join(HOME, ".agents"), os.path.join(CWD, ".agents"), os.path.join(CWD, ".agent")):
+            for f in sorted(glob.glob(os.path.join(root, "skills", "*", "SKILL.md"))):
+                add("/" + (skill_name(f) or os.path.basename(os.path.dirname(f))), skill_description(f))
     return out[:400]
+
+
+def skill_name(path):
+    """The `name:` line of a skill's front matter (Antigravity lists skills by it)."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            head = fh.read(2000)
+    except OSError:
+        return ""
+    if head.startswith("---"):
+        for line in head.split("\n")[1:]:
+            if line.strip() == "---":
+                break
+            if line.startswith("name:"):
+                return line.split(":", 1)[1].strip().strip('"\'')
+    return ""
+
+
+# Antigravity CLI 1.6.1's own slash commands, as its `/` menu lists them.
+AGY_BUILTINS = [
+    ("/add-dir", "Add a directory to the workspace"), ("/agents", "Inspect subagents and list custom agents"),
+    ("/artifact", "View and review artifacts"), ("/btw", "Ask a side question without interrupting the current task"),
+    ("/changelog", "Show release notes and changes"),
+    ("/compact", "Compact the conversation now"), ("/context", "Visualize current context usage"),
+    ("/copy", "Copy the last response to the clipboard"), ("/credits", "Show remaining credits"),
+    ("/diff", "View uncommitted changes and per-turn diffs"), ("/effort", "Set the reasoning effort"),
+    ("/feedback", "Submit feedback"), ("/goal", "Run until the specified goal is completely finished"),
+    ("/help", "Show available commands and keybindings"), ("/hooks", "Manage hook configurations for tool events"),
+    ("/mcp", "Manage MCP servers"), ("/model", "Set a model, or run a single prompt on another model"),
+    ("/open", "Open a file or view opened/edited files"), ("/permissions", "Manage tool permissions"),
+    ("/plan", "Plan carefully before executing a task"), ("/plugin", "Manage plugins"),
+    ("/projects", "Create and edit projects"), ("/rename", "Rename the current conversation"),
+    ("/schedule", "Run an instruction on a schedule or as a timer"), ("/skills", "List available skills"),
+    ("/tasks", "View background tasks"), ("/thinking", "Toggle streaming the model's full thinking"),
+    ("/browser", "Invoke a browser agent for web tasks"), ("/grill-me", "Interview me to align on a plan"),
+    ("/teamwork", "Invoke a team of agents for large projects"), ("/learn", "Capture reusable skills or rules"),
+    ("/boost", "Invoke the Boost multi-agent orchestrator"), ("/swarm", "Run several agents in parallel on one task"),
+    ("/agy-customizations", "Guide to Antigravity customizations"), ("/antigravity-guide", "Antigravity docs and help"),
+]
 
 
 CLAUDE_MODELS = [
@@ -2046,8 +2110,9 @@ def claude_version_event():
     """Says when a newer Claude Code is installed than this conversation runs (restarting moves it
     there), and which models in its picker need that (the catalog names each model's minimum)."""
     CLAUDE_VERSION[1] = claude_installed()
-    if not RUNNING:
-        RUNNING.append(process_claude_version(PID))
+    # Read until known: None means the process couldn't be read (gone, e.g. restarted).
+    if not RUNNING or not RUNNING[0]:
+        RUNNING[:] = [process_claude_version(PID)]
     # The newer of the two: the process after a restart, the conversation if it moved on since.
     seen = [v for v in (RUNNING[0], CLAUDE_VERSION[0]) if v]
     running, installed = max(seen, key=version_key) if seen else None, CLAUDE_VERSION[1]
@@ -2063,7 +2128,9 @@ def claude_version_event():
             if m.get("section", "main") == "main" and least \
                     and version_key(running) < version_key(least) <= version_key(installed):
                 needs.append(m.get("name") or m.get("id"))
-    newer = bool(running and installed and version_key(installed) > version_key(running))
+    # Only when the process itself says it's older: a conversation's lines keep the old version
+    # after a restart into a newer one until something new is written (a resumed one writes nothing).
+    newer = bool(RUNNING[0] and running and installed and version_key(installed) > version_key(running))
     yield {"t": "version", "running": running, "installed": installed if newer else None, "needs": needs}
 
 
@@ -2099,10 +2166,7 @@ def list_models():
     if AGENT == "claude":
         return claude_catalog() or [dict(m, efforts=CLAUDE_EFFORTS) for m in CLAUDE_MODELS]
     if AGENT == "antigravity":
-        # Its /model picker's list (Antigravity CLI 1.5); effort is a low/medium/high slider there.
-        return [{"id": name, "name": name, "description": desc, "efforts": ["low", "medium", "high"]}
-                for name, desc in (("Gemini 4 Argon", "Google's frontier model"), ("Gemini 3.8 Flash", "Fast"),
-                                   ("Claude Opus 5.5", ""), ("Claude Sonnet 5.5", ""), ("GPT-OSS 120B", ""))]
+        return antigravity_models()
     if AGENT == "codex":
         try:
             cache = json.load(open(os.path.join(HOME, ".codex", "models_cache.json")))
@@ -2275,6 +2339,56 @@ def follow_jsonl(source):
         time.sleep(1)
 
 
+AGY_LEVELS = ("none", "low", "medium", "high", "xhigh", "max")
+AGY_MODELS = []
+
+
+def antigravity_models():
+    """The account's models from `agy models` (CLI 1.6.1: "<id>\t<Name> (<Variant>)" lines). A
+    variant that is an effort level is that model's effort; Orchestrator's variants are its
+    planner ("Orchestrator (Neon)"), a planner and an executor with a fixed reasoning budget,
+    so no effort. Asked once (it goes over the network); the 1.6.1 list if that fails."""
+    if AGY_MODELS:
+        return AGY_MODELS
+    exe = None
+    try:
+        with open(f"/proc/{PID}/cmdline", "rb") as fh:
+            exe = fh.read().split(b"\0")[0].decode() or None
+    except OSError:
+        pass
+    if not exe or os.path.basename(exe) not in ("agy", "antigravity"):
+        exe = shutil.which("agy") or os.path.join(HOME, ".local", "bin", "agy")
+    order, efforts = [], {}
+    try:
+        out = subprocess.run([exe, "models"], capture_output=True, text=True, timeout=20).stdout
+    except Exception:
+        out = ""
+    for line in out.splitlines():
+        if "\t" not in line:
+            continue
+        label = line.split("\t", 1)[1].strip()
+        m = re.match(r"^(.*) \(([^()]*)\)$", label)
+        name, variant = (m.group(1), m.group(2)) if m else (label, "")
+        if variant.lower() in AGY_LEVELS:
+            if name not in efforts:
+                order.append(name)
+                efforts[name] = []
+            efforts[name].append(variant.lower())
+        elif label not in efforts:
+            order.append(label)
+            efforts[label] = []
+    if not order:
+        order = ["Gemini Neon", "Gemini Carbon", "Gemini Helium", "Gemini Hydrogen",
+                 "Orchestrator (Neon)", "Orchestrator (Carbon)", "Claude Opus 5.5", "Claude Sonnet 5.5"]
+        efforts = {n: ([] if n.startswith("Orchestrator") else
+                       ["low", "medium", "high"] + ([] if n.startswith(("Claude", "Gemini Carbon")) else ["xhigh"]))
+                   for n in order}
+    AGY_MODELS[:] = [{"id": n, "name": n,
+                      "description": "Planner with a fast executor" if n.startswith("Orchestrator") else "",
+                      "efforts": sorted(efforts[n], key=AGY_LEVELS.index)} for n in order]
+    return AGY_MODELS
+
+
 def antigravity_model():
     """Antigravity's model and effort from its settings ("Gemini 4 Argon (Medium)"), which it
     updates when /model changes them; its conversation files don't say."""
@@ -2286,8 +2400,10 @@ def antigravity_model():
         return None
     effort = None
     if name.endswith(")") and " (" in name:
-        name, effort = name[:-1].rsplit(" (", 1)
-        effort = effort.lower()
+        base, variant = name[:-1].rsplit(" (", 1)
+        # "Orchestrator (Neon)": the planner, not an effort; it has none.
+        if variant.lower() in AGY_LEVELS:
+            name, effort = base, variant.lower()
     try:
         mode = json.load(open(os.path.join(HOME, ".gemini", "antigravity-cli", "settings.json"))).get("agentMode")
     except Exception:
@@ -2296,11 +2412,26 @@ def antigravity_model():
             "session": None, "weekly": None}
 
 
+def antigravity_statusline():
+    """Whether Antigravity's status line is on (settings.json "statusLine": {"enabled": …}, set by
+    its /statusline toggle). Bergr reads the model and permission mode from that line."""
+    try:
+        line = json.load(open(os.path.join(HOME, ".gemini", "antigravity-cli", "settings.json"))).get("statusLine")
+    except Exception:
+        return True
+    return not (isinstance(line, dict) and line.get("enabled") is False)
+
+
 def follow_antigravity(source):
     path, since, tick, history, said_none = None, 0, 0, 0, False
+    statusline = None
     while True:
         now = source.locate() if tick % 5 == 0 else path
         if tick % 5 == 0:
+            on = antigravity_statusline()
+            if on != statusline:
+                statusline = on
+                emit({"t": "statusline", "on": on})
             status = antigravity_model()
             if status and status != getattr(source, "status", None):
                 source.status = status
