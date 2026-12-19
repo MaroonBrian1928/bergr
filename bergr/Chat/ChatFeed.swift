@@ -29,7 +29,7 @@ enum ChatAgent: String, Sendable {
     }
 
     /// The session ID in the agent's launch command (a resumed conversation), if any:
-    /// `claude --resume <id>`, `-r <id>`, `--session-id <id>`, `codex resume <id>`.
+    /// `claude --resume <id>`, `-r <id>`, `--session-id <id>`, `codex resume <id>`, `agy --conversation <id>`.
     static func sessionHint(argv: [String]) -> String? {
         let names = argv.prefix(3).map { ($0 as NSString).lastPathComponent.lowercased() }
         func valid(_ v: String) -> String? {
@@ -40,6 +40,15 @@ enum ChatAgent: String, Sendable {
                 if ["--resume", "-r", "--session-id"].contains(arg), i + 1 < argv.count,
                    let v = valid(argv[i + 1]) { return v }
                 for flag in ["--resume=", "--session-id="] where arg.hasPrefix(flag) {
+                    if let v = valid(String(arg.dropFirst(flag.count))) { return v }
+                }
+            }
+        }
+        if names.contains(where: { $0 == "agy" || $0.hasPrefix("antigravity") }) {
+            for (i, arg) in argv.enumerated() {
+                if ["--conversation", "--resume", "-r"].contains(arg), i + 1 < argv.count,
+                   let v = valid(argv[i + 1]) { return v }
+                for flag in ["--conversation=", "--resume="] where arg.hasPrefix(flag) {
                     if let v = valid(String(arg.dropFirst(flag.count))) { return v }
                 }
             }
@@ -243,6 +252,9 @@ final class ChatFeed {
     }
 
     private(set) var models: [ModelOption] = []
+    /// Antigravity's status line is turned off (its /statusline toggle): the model, effort and
+    /// permission mode can't be read from the screen then.
+    private(set) var statusLineOff = false
     /// A newer Claude Code is installed on the machine than this conversation runs (`/update`
     /// restarts into it): the installed version, else nil.
     private(set) var newerAgent: String?
@@ -519,7 +531,7 @@ final class ChatFeed {
                     cursor = nil
                     // The transcript's file name: the conversation's id, for `claude --resume`.
                     let id = (event["session"] as? String).map {
-                        $0.hasSuffix(".jsonl") ? String($0.dropLast(6)) : $0
+                        $0.hasSuffix(".jsonl") ? String($0.dropLast(6)) : $0.hasSuffix(".db") ? String($0.dropLast(3)) : $0
                     }
                     // Read again into `building`; what's on screen (`items`, tool output, usage)
                     // stays until the first ping, then swaps in. The same conversation read again
@@ -547,6 +559,8 @@ final class ChatFeed {
                                            note: $0["note"] as? String, efforts: $0["efforts"] as? [String] ?? [],
                                            defaultEffort: $0["default_effort"] as? String)
                     }
+                case "statusline":
+                    statusLineOff = (event["on"] as? Bool) == false
                 case "cwd":
                     agentFolder = event["path"] as? String
                 case "version":

@@ -42,7 +42,7 @@ enum ContextWarning {
     static let rearm = 0.7
 
     /// The agents with a `/compact` command (Claude Code, Codex).
-    static func supportsCompact(_ agent: ChatAgent) -> Bool { agent == .claude || agent == .codex }
+    static func supportsCompact(_ agent: ChatAgent) -> Bool { true }
 
     /// The chip shows at the threshold, while the agent isn't working or waiting on an answer.
     static func suggestsCompact(fraction: Double?, state: String?, agent: ChatAgent) -> Bool {

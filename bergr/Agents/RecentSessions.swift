@@ -13,7 +13,7 @@ struct RecentSession: Decodable, Equatable, Identifiable, Sendable {
     var date: Date { Date(timeIntervalSince1970: mtime) }
 }
 
-/// Lists and resumes earlier conversations (Claude Code, Codex) on a machine.
+/// Lists and resumes earlier conversations (Claude Code, Codex, Antigravity) on a machine.
 enum RecentSessions {
     static let script: String? = Bundle.main.url(forResource: "recent-sessions", withExtension: "py")
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
@@ -26,7 +26,8 @@ enum RecentSessions {
         switch agent {
         case .claude: return [path, "--resume", id]
         case .codex: return [path, "resume", id]
-        case .antigravity: return nil
+        // Antigravity CLI 1.6.1: `--conversation <id>` (also `-r`, `--resume`).
+        case .antigravity: return [path, "--conversation", id]
         }
     }
 
@@ -60,7 +61,7 @@ enum RecentSessions {
     }
 
     static func list(session: HostSession, agent: ChatAgent, folder: String) async throws -> [RecentSession] {
-        guard let script, agent == .claude || agent == .codex else { return [] }
+        guard let script else { return [] }
         let plan = try launch(script: script, agent: agent, folder: folder, windows: session.isWindowsHost)
         return decode(try await session.commandOutput(plan.command, input: plan.input))
     }

@@ -270,8 +270,13 @@ final class HostSession {
         for (address, paused) in pausedFeeds.sorted(by: { $0.value.used > $1.value.used }) {
             guard feeds[address] == nil else { pausedFeeds[address] = nil; continue }
             guard feeds.count < Self.maxFeeds else { break }
-            _ = chatFeed(address: address, agent: paused.agent, pid: paused.start.pid,
-                         cwd: paused.start.cwd, sessionHint: paused.start.sessionHint)
+            // The agent may have been restarted meanwhile (a Claude update): follow the process
+            // that runs now, not the one that was paused, whose version would still read as old.
+            let now = terminal(address)?.foreground
+            let current = now.flatMap { ChatAgent.detect(name: $0.name, argv: $0.argv) == paused.agent ? $0 : nil }
+            _ = chatFeed(address: address, agent: paused.agent, pid: current.map { Int32($0.pid) } ?? paused.start.pid,
+                         cwd: current?.cwd ?? paused.start.cwd,
+                         sessionHint: current.flatMap { ChatAgent.sessionHint(argv: $0.argv) } ?? paused.start.sessionHint)
         }
     }
 

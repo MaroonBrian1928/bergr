@@ -76,24 +76,20 @@ enum ModelSwitcher {
             model.type("s")
             return nil
         case .antigravity:
-            // A list (no numbers) under "Switch Model" with `>` on the selected row, and effort
-            // on a low · medium · high slider moved with ←/→; Enter applies both.
+            // A list (no numbers) under "Switch Model" (after a "Search:" field, CLI 1.6.1) with `>`
+            // on the selected row and "(current)" after the active one, then effort on a
+            // low · medium · high · xhigh slider moved with ←/→; Enter applies both.
             await typeLine("/model", into: model)
             var rows: [(name: String, selected: Bool)] = []
             for _ in 0..<20 {
                 try? await Task.sleep(for: .milliseconds(150))
                 let lines = model.frame.textLines
                 guard let top = lines.lastIndex(where: { $0.contains("Switch Model") }) else { continue }
-                rows = lines[top...].compactMap { line in
-                    let trimmed = line.trimmingCharacters(in: .whitespaces)
-                    let selected = trimmed.hasPrefix(">")
-                    let text = selected ? String(trimmed.dropFirst()).trimmingCharacters(in: .whitespaces) : trimmed
-                    return models(of: .antigravity).contains(where: { names(text, $0) || text.hasPrefix($0) })
-                        ? (text, selected) : nil
-                }
+                rows = AntigravityStatus.pickerRows(Array(lines[top...]))
                 if !rows.isEmpty { break }
             }
-            guard let target = rows.firstIndex(where: { $0.name.hasPrefix(option.name) }),
+            let (rowName, planner) = AntigravityStatus.split(option.name)
+            guard let target = rows.firstIndex(where: { names($0.name, rowName) }) ?? rows.firstIndex(where: { names($0.name, option.name) }),
                   let from = rows.firstIndex(where: \.selected) else {
                 return await giveUp(model, "Antigravity's model list didn't show \(option.name). Try again.")
             }
@@ -101,21 +97,30 @@ enum ModelSwitcher {
                 model.press(target > from ? .down : .up)
                 try? await Task.sleep(for: .milliseconds(40))
             }
-            if let effort, let wanted = AntigravityStatus.levels.firstIndex(of: effort) {
-                let now = AntigravityStatus.read(model.frame.textLines)?.effort
-                    .flatMap { AntigravityStatus.levels.firstIndex(of: $0) } ?? 1
-                for _ in 0..<abs(wanted - now) {
-                    model.press(wanted > now ? .right : .left)
+            if let planner, rowName == "Orchestrator" {
+                // Orchestrator: ←/→ cycle its planner (no effort; its budget is fixed).
+                var found = false
+                for _ in 0..<8 {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    if let now = AntigravityStatus.planner(model.frame.textLines), now.contains(planner) { found = true; break }
+                    model.press(.right)
+                }
+                guard found else { return await giveUp(model, "Antigravity's Orchestrator didn't offer \(planner) as planner.") }
+            } else if let effort, option.efforts.contains(effort),
+                      let wanted = AntigravityStatus.levels.firstIndex(of: effort) {
+                // Where the slider starts isn't read reliably: all the way left, then to the level.
+                for _ in AntigravityStatus.levels {
+                    model.press(.left)
+                    try? await Task.sleep(for: .milliseconds(40))
+                }
+                for _ in 0..<wanted {
+                    model.press(.right)
                     try? await Task.sleep(for: .milliseconds(40))
                 }
             }
             model.press(.enter)
             return nil
         }
-    }
-
-    private static func models(of agent: ChatAgent) -> [String] {
-        ["Gemini 4 Argon", "Gemini 3.8 Flash", "Claude Opus 5.5", "Claude Sonnet 5.5", "GPT-OSS 120B"]
     }
 
     /// A row's label starts with the name, followed by nothing or space ("GPT-6-Sol (current)  …").
@@ -258,19 +263,67 @@ enum PermissionModes {
 }
 
 /// Antigravity records neither model nor effort in its files; its status line says both:
-/// `accept-edits · Gemini 4 Argon · medium`.
+/// `accept-edits · Gemini Helium · medium` (no mode word in the default mode).
 enum AntigravityStatus {
-    static let levels = ["low", "medium", "high"]
+    static let levels = ["low", "medium", "high", "xhigh"]
 
+    /// The status line ends with the model and an effort level; any model name, since the list
+    /// changes between CLI versions (1.6.1 has "Orchestrator").
     static func read(_ lines: [String]) -> (model: String, effort: String?)? {
         for line in lines.reversed() {
             let parts = line.split(separator: "·").map { $0.trimmingCharacters(in: .whitespaces) }
-            guard parts.count >= 2 else { continue }
-            let effort = parts.last.flatMap { levels.contains($0.lowercased()) ? $0.lowercased() : nil }
-            let model = effort == nil ? parts[parts.count - 1] : parts[parts.count - 2]
-            if model.contains("Gemini") || model.contains("Claude") || model.contains("GPT") { return (model, effort) }
+            guard parts.count >= 2, levels.contains(parts[parts.count - 1].lowercased()) else { continue }
+            // The status line sits at the right, after a run of spaces: an optional mode word,
+            // the model, the effort ("auto · Gemini Helium · medium"). Other output ending in
+            // "· high" ("Risk · high") isn't it. Orchestrator names its planner too
+            // ("auto · Orchestrator · Gemini Carbon · high", CLI 1.6.1).
+            let lead = parts[0].components(separatedBy: "  ")
+            guard lead.count > 1, let first = lead.last?.trimmingCharacters(in: .whitespaces) else { continue }
+            var segments = [first] + parts.dropFirst().dropLast()
+            let modes = ["auto", "plan", "accept-edits", "default"]
+            if modes.contains(segments[0].lowercased()) { segments.removeFirst() }
+            else if segments.count > 1 && segments[0] != "Orchestrator" { continue }
+            guard let model = segments.first, !model.isEmpty, model.count <= 40 else { continue }
+            if model == "Orchestrator" {
+                // Its reasoning budget is fixed: the effort shown is the planner's.
+                guard segments.count == 2 else { continue }
+                return ("Orchestrator (\(segments[1].replacingOccurrences(of: "Gemini ", with: "")))", nil)
+            }
+            guard segments.count == 1 else { continue }
+            return (model, parts[parts.count - 1].lowercased())
         }
         return nil
+    }
+
+    /// "Orchestrator (Neon)" → ("Orchestrator", "Neon"): a picker row and its planner.
+    static func split(_ name: String) -> (row: String, planner: String?) {
+        guard name.hasSuffix(")"), let open = name.range(of: " (", options: .backwards) else { return (name, nil) }
+        return (String(name[..<open.lowerBound]), String(name[open.upperBound...].dropLast()))
+    }
+
+    /// The planner Orchestrator's row has selected: "▸ Planner   ◂ [Gemini Carbon] ▸  2 of 3".
+    static func planner(_ lines: [String]) -> String? {
+        guard let line = lines.last(where: { $0.contains("Planner") }),
+              let open = line.firstIndex(of: "["), let close = line[open...].firstIndex(of: "]") else { return nil }
+        return String(line[line.index(after: open)..<close])
+    }
+
+    /// The model rows of the /model picker, from its "Switch Model" title down to the effort
+    /// slider: name (without "(current)") and whether `>` marks it.
+    static func pickerRows(_ lines: [String]) -> [(name: String, selected: Bool)] {
+        var rows: [(name: String, selected: Bool)] = []
+        for line in lines.dropFirst() {
+            var text = line.trimmingCharacters(in: .whitespaces)
+            if text.hasPrefix("Effort") || text.hasPrefix("Keyboard:") { break }
+            let selected = text.hasPrefix(">")
+            if selected { text = String(text.dropFirst()).trimmingCharacters(in: .whitespaces) }
+            if let paren = text.range(of: "(current)") { text = String(text[..<paren.lowerBound]) }
+            text = text.trimmingCharacters(in: .whitespaces)
+            guard !text.isEmpty, !text.hasSuffix(":"), !text.hasPrefix("Search"),
+                  text.first.map({ $0.isLetter || $0.isNumber }) == true else { continue }
+            rows.append((text, selected))
+        }
+        return rows
     }
 }
 

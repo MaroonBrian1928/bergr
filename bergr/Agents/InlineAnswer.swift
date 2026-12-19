@@ -12,7 +12,7 @@ enum InlineAnswer {
     static func options(status: TerminalStatus?, lines: [String]? = nil) -> [String] {
         guard status?.state == "blocked" else { return [] }
         if let lines {
-            let reading = PromptReading.read(lines: lines, statusTitle: status?.title)
+            let reading = PromptReading.read(lines: lines, statusTitle: status?.title, app: status?.app)
             if reading.numbered {
                 guard DangerousCommand.check(([reading.question] + AnswerParser.context(in: lines)).joined(separator: "\n")) == nil
                 else { return [] }

@@ -891,6 +891,19 @@ struct ChatView: View {
                 .padding(.horizontal, 12)
                 .transition(arrival)
             }
+            if agent == .antigravity, feed.statusLineOff {
+                StatusLineBanner(palette: palette, canTurnOn: canType && state != "working") {
+                    Task { @MainActor in
+                        await model.automate {
+                            model.type("/statusline")
+                            try? await Task.sleep(for: .milliseconds(150))
+                            model.press(.enter)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .transition(arrival)
+            }
             if let session { CoreUpdateBanner(session: session) }
             if let sendError {
                 Label(sendError, systemImage: "exclamationmark.triangle")
@@ -3419,7 +3432,8 @@ private struct AnswerSlot: View {
         let claude = ChatAgent.detect(terminal) == .claude
         let auth = claude && AnswerParser.showSignedOut(in: model.textLines, status: terminal.status)
         let approval = claude && model.menuOpen && AnswerParser.showsApprovalChoices(in: model.textLines)
-        if claude, let folder = terminal.labels[NewSession.trustLabel],
+        // Claude Code and Antigravity ask the same way ("Yes, I trust this folder").
+        if claude || ChatAgent.detect(terminal) == .antigravity, let folder = terminal.labels[NewSession.trustLabel],
            let steps = AnswerParser.trustSteps(in: model.textLines, folder: folder) {
             TrustingFolder(model: model, folder: folder, steps: steps, palette: palette).transition(transition)
         } else if (blocked && terminal.status?.kind != "auth") || model.inLogin || auth || approval {
@@ -3436,7 +3450,7 @@ private struct AnswerSlot: View {
     }
 }
 
-/// Claude Code asks whether to trust the folder picked in New Session: answered Yes, once.
+/// Claude Code or Antigravity asks whether to trust the folder picked in New Session: answered Yes, once.
 private struct TrustingFolder: View {
     let model: TerminalScreenModel
     let folder: String
@@ -3674,9 +3688,7 @@ private struct MoreMenu: View, Equatable {
             Section { exporting() }
             if canManage {
                 Divider()
-                if agent != .antigravity {
-                    Button("Restart", systemImage: "arrow.clockwise", action: restart)
-                }
+                Button("Restart", systemImage: "arrow.clockwise", action: restart)
                 Button("End Session", systemImage: "stop.circle", role: .destructive, action: end)
             }
         } label: {
@@ -3860,6 +3872,40 @@ private struct UpdateBanner: View {
         }
         .padding(.leading, 14)
         .padding(.trailing, 6)
+        .padding(.vertical, 8)
+        .background(palette.bubble, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+/// Antigravity's status line is off: Bergr reads its model, effort and permission mode from it,
+/// so it offers to turn it back on (its /statusline toggle, which saves the setting).
+private struct StatusLineBanner: View {
+    let palette: ChatPalette
+    let canTurnOn: Bool
+    let turnOn: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle")
+                .foregroundStyle(palette.accent)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Antigravity's status line is off")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(palette.text)
+                Text(canTurnOn ? "Bergr reads the model and permission mode from it. Turn it on to switch them here."
+                               : "Turn it on once Antigravity finishes this step.")
+                    .font(.caption)
+                    .foregroundStyle(palette.secondary)
+            }
+            Spacer(minLength: 0)
+            Button("Turn On", action: turnOn)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(palette.onAccent)
+                .buttonStyle(.borderedProminent)
+                .tint(palette.accent)
+                .disabled(!canTurnOn)
+        }
+        .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(palette.bubble, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
     }

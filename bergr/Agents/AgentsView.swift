@@ -492,7 +492,7 @@ private struct SubagentRow: View {
     private let activity = AgentActivity.shared
 
     private var canManage: Bool { terminal.isLive && terminal.isAgent && !terminal.address.contains("/") }
-    private var canRestart: Bool { canManage && ChatAgent.detect(terminal).map { $0 != .antigravity } == true }
+    private var canRestart: Bool { canManage && ChatAgent.detect(terminal) != nil }
     private var inlineOptions: [String] {
         terminal.isLive && !terminal.address.contains("/") ? InlineAnswer.options(status: terminal.status) : []
     }
@@ -598,7 +598,7 @@ private struct SubagentRow: View {
                     Button("What's It Doing?", systemImage: "text.magnifyingglass") { showingActivity = true }
                 }
                 if terminal.isLive, terminal.isAgent, !terminal.address.contains("/") {
-                    if let agent = ChatAgent.detect(terminal), agent != .antigravity {
+                    if ChatAgent.detect(terminal) != nil {
                         Button("Restart", systemImage: "arrow.clockwise") { lifecycle.confirming = .restart }
                     }
                     Button("End Session", systemImage: "stop.circle", role: .destructive) { lifecycle.confirming = .end }

@@ -403,7 +403,7 @@ struct NewSessionView: View {
     /// The conversations of the chosen agent in the chosen folder (the home folder when empty).
     private func loadRecent() async {
         recent = []
-        guard let session, let agent, agent == .claude || agent == .codex, agents != nil else { return }
+        guard let session, let agent, agents != nil else { return }
         // Typing a folder asks again for every letter; wait for a pause.
         try? await Task.sleep(for: .milliseconds(400))
         guard !Task.isCancelled, let cwd = resolvedFolder(session) else { return }
@@ -492,7 +492,7 @@ struct NewSessionView: View {
             }
         }
         request.labels = [Terminal.seenLabel: "0", HerdrAppLayout.spaceLabel: HerdrAppLayout.newSpaceID()]
-        if agent == .claude, !shell || resumed != nil, let cwd = request.cwd, !cwd.isEmpty {
+        if agent == .claude || agent == .antigravity, !shell || resumed != nil, let cwd = request.cwd, !cwd.isEmpty {
             request.labels?[NewSession.trustLabel] = cwd
         }
         do {

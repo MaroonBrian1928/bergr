@@ -1,6 +1,6 @@
-# Lists the recent conversations of Claude Code or Codex for one folder, newest first, as one JSON
+# Lists the recent conversations of Claude Code, Codex or Antigravity for one folder, newest first, as one JSON
 # line: [{"id","title","mtime","count"}]. Run by Bergr's New Session sheet through the same stdin
-# bootstrap as the chat helper; D["argv"] = [name, "claude"|"codex", <folder>]. Kept small: it must
+# bootstrap as the chat helper; D["argv"] = [name, "claude"|"codex"|"antigravity", <folder>]. Kept small: it must
 # also fit through Windows' SSH.
 import glob, json, os, re, sys
 
@@ -124,7 +124,85 @@ def _codex(home, cwd):
     return out
 
 
+def _pb(b):
+    out, i = [], 0
+    while i < len(b):
+        key, i = _varint(b, i)
+        f, w = key >> 3, key & 7
+        if w == 0:
+            v, i = _varint(b, i)
+        elif w == 1:
+            v, i = None, i + 8
+        elif w == 5:
+            v, i = None, i + 4
+        elif w == 2:
+            n, i = _varint(b, i)
+            v, i = b[i:i + n], i + n
+        else:
+            raise ValueError("wire")
+        out.append((f, v))
+    return out
+
+
+def _varint(b, i):
+    r = s = 0
+    while True:
+        x = b[i]
+        i += 1
+        r |= (x & 0x7F) << s
+        s += 7
+        if x < 0x80:
+            return r, i
+
+
+def _at(b, *path):
+    for f in path:
+        try:
+            b = next(v for k, v in _pb(b) if k == f and isinstance(v, bytes))
+        except (StopIteration, ValueError, IndexError):
+            return b""
+    return b
+
+
+def _agy(home, cwd):
+    """Antigravity: ~/.gemini/antigravity-cli/conversations/<id>.db (SQLite). The first prompt's
+    step names the workspace (field 19.12.12, a file:// URI, CLI 1.6.1) and holds the text (19.2)."""
+    import sqlite3
+    base = os.path.join(home, ".gemini", "antigravity-cli", "conversations")
+    want = _norm(cwd)
+    files = []
+    for p in glob.glob(os.path.join(base, "*.db")):
+        try:
+            files.append((os.path.getmtime(p), p))
+        except OSError:
+            pass
+    files.sort(reverse=True)
+    out = []
+    for mtime, p in files[:200]:
+        try:
+            db = sqlite3.connect("file:%s?mode=ro" % p, uri=True, timeout=1)
+            try:
+                first = db.execute("select step_payload from steps where step_type = 14 order by idx limit 1").fetchone()
+                count = db.execute("select count(*) from steps where step_type in (14, 15)").fetchone()[0]
+            finally:
+                db.close()
+        except Exception:
+            continue
+        if not first or not count:
+            continue
+        uri = _at(first[0] or b"", 19, 12, 12).decode("utf-8", "replace")
+        if _norm(uri[7:] if uri.startswith("file://") else uri) != want:
+            continue
+        title = _at(first[0] or b"", 19, 2).decode("utf-8", "replace")
+        out.append({"id": os.path.basename(p)[:-3], "title": _title(title), "mtime": mtime, "count": count})
+        if len(out) == LIMIT:
+            break
+    return out
+
+
 def recent(agent, cwd, home):
+    if agent == "antigravity":
+        return _agy(home, cwd)
     return _claude(home, cwd) if agent == "claude" else _codex(home, cwd) if agent == "codex" else []
 
 

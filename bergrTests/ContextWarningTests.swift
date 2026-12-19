@@ -42,6 +42,6 @@ struct ContextWarningTests {
         #expect(!ContextWarning.suggestsCompact(fraction: nil, state: "idle", agent: .claude))
         #expect(!ContextWarning.suggestsCompact(fraction: 0.95, state: "working", agent: .claude))
         #expect(!ContextWarning.suggestsCompact(fraction: 0.95, state: "blocked", agent: .claude))
-        #expect(!ContextWarning.suggestsCompact(fraction: 0.95, state: "idle", agent: .antigravity))
+        #expect(ContextWarning.suggestsCompact(fraction: 0.95, state: "idle", agent: .antigravity))
     }
 }
