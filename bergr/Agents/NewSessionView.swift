@@ -96,9 +96,12 @@ enum NewSession {
     }
 
     /// What herdr-core runs: the agent, with the first message as its prompt when there is one.
-    static func argv(path: String, message: String) -> [String] {
+    static func argv(path: String, message: String, agent: ChatAgent? = nil) -> [String] {
         let message = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        return message.isEmpty ? [path] : [path, message]
+        if message.isEmpty { return [path] }
+        // Antigravity CLI 1.6.1 refuses a bare prompt argument ("Prompts are read only from
+        // -p/--print, -i/--prompt-interactive, or stdin"): -i starts it interactive with it.
+        return agent == .antigravity ? [path, "--prompt-interactive", message] : [path, message]
     }
 }
 
@@ -459,7 +462,7 @@ struct NewSessionView: View {
             request = RunRequest(keep: true)
         } else {
             guard let agent, let path = agents?.first(where: { $0.agent == agent })?.path else { return }
-            var argv = NewSession.argv(path: path, message: message)
+            var argv = NewSession.argv(path: path, message: message, agent: agent)
             if let resumed {
                 guard let resume = RecentSessions.resumeArgv(agent: agent, path: path, id: resumed.id) else { return }
                 argv = resume

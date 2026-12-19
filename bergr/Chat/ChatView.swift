@@ -33,6 +33,9 @@ struct ChatView: View {
     @State private var showingUsage = false
     @State private var showingChanges = false
     @State private var showingFiles = false
+    @State private var showingHandOff = false
+    /// Opened from the limit bar (the agent is out of usage), not the ⋯ menu.
+    @State private var handOffAtLimit = false
     @State private var openedFile: FileRef?
     @State private var previewing: PreviewItem?
     @State private var lifecycle = AgentLifecycle()
@@ -288,6 +291,16 @@ struct ChatView: View {
                         feed.chosenEffort = effort
                     }
                 }
+            }
+        }
+        .sheet(isPresented: $showingHandOff) {
+            if let session, let terminal {
+                HandOffSheet(session: session, from: agent, folder: feed.agentFolder ?? terminal.foreground?.cwd ?? terminal.cwd,
+                             transcript: TranscriptExport.markdown(items: feed.items, agent: agent.displayName),
+                             transcriptPath: feed.transcriptPath,
+                             space: terminal.labels[HerdrAppLayout.spaceLabel], draft: draft, address: terminal.address,
+                             atLimit: handOffAtLimit,
+                             model: canType && state != "working" ? model : nil)
             }
         }
         .sheet(isPresented: $showingFiles) {
@@ -785,6 +798,7 @@ struct ChatView: View {
             usage: { showingUsage = true },
             canBrowse: canBrowse,
             files: { showingFiles = true },
+            handOff: canHandOff ? { handOffAtLimit = limitReset != nil; showingHandOff = true } : nil,
             info: { onInfo?() })
     }
 
@@ -920,7 +934,8 @@ struct ChatView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if let reset = limitReset {
-                LimitBar(reset: reset, scheduler: limitScheduler, draft: $draft, palette: palette)
+                LimitBar(reset: reset, scheduler: limitScheduler,
+                         handOff: canHandOff ? { handOffAtLimit = true; showingHandOff = true } : nil, draft: $draft, palette: palette)
                     .transition(arrival)
             }
             if let terminal, terminal.isLive {
@@ -1260,6 +1275,14 @@ struct ChatView: View {
         return reset
     }
 
+    /// Another agent can take over from the limit bar: a live terminal on a machine with a shell
+    /// Bergr can write the transcript through (not Windows, not the demo).
+    private var canHandOff: Bool {
+        guard let session, let terminal, terminal.isLive, !session.isWindowsHost, !session.host.isDemo,
+              !terminal.address.contains("/") else { return false }
+        return !feed.items.isEmpty
+    }
+
     /// Has the agent's machine send a message later (the limit bar's "Continue Then").
     private var limitScheduler: ScheduleRunner? {
         guard let session, let terminal else { return nil }
@@ -1267,6 +1290,7 @@ struct ChatView: View {
             address: terminal.address, windows: session.isWindowsHost, machine: session.host.name,
             helperReady: session.host.isDemo
                 || (PushRegistration.shared.helperVersion[session.host.id] ?? 0) >= ScheduledSend.minHelperVersion,
+            helperVersion: { await PushRegistration.shared.installedHelperVersion(on: session) },
             run: { command in try await session.commandOutput(command.command, input: command.input) })
     }
 
@@ -3602,6 +3626,7 @@ private struct MoreMenuSlot: View {
     let usage: () -> Void
     let canBrowse: Bool
     let files: () -> Void
+    var handOff: (() -> Void)? = nil
     let info: () -> Void
 
     var body: some View {
@@ -3615,7 +3640,7 @@ private struct MoreMenuSlot: View {
             currentMode: PermissionModes.current(agent, in: model.textLines, saved: feed.usage?.mode),
             saved: feed.usage?.mode, canSetMode: canSetMode, canManage: canManage,
             search: search, canBrowse: canBrowse, files: files, usage: usage,
-            permissions: { choosingMode = true }, info: info,
+            permissions: { choosingMode = true }, info: info, handOff: handOff,
             exporting: { ConversationExportButtons(feed: feed, agent: agent) },
             restart: { lifecycle.confirming = .restart }, end: { lifecycle.confirming = .end })
         .equatable()
@@ -3650,6 +3675,8 @@ private struct MoreMenu: View, Equatable {
     let usage: () -> Void
     let permissions: () -> Void
     let info: () -> Void
+    /// Hand Off…: another agent carries on from this chat; nil where it isn't offered.
+    let handOff: (() -> Void)?
     let exporting: () -> ConversationExportButtons
     let restart: () -> Void
     let end: () -> Void
@@ -3658,6 +3685,7 @@ private struct MoreMenu: View, Equatable {
         a.agent == b.agent && a.hasUsage == b.hasUsage && a.hasInfo == b.hasInfo
             && a.currentMode == b.currentMode && a.saved == b.saved && a.canSetMode == b.canSetMode
             && a.canManage == b.canManage && a.canBrowse == b.canBrowse
+            && (a.handOff == nil) == (b.handOff == nil)
     }
 
     var body: some View {
@@ -3685,7 +3713,12 @@ private struct MoreMenu: View, Equatable {
                     Button("Info", systemImage: "info.circle", action: info)
                 }
             }
-            Section { exporting() }
+            Section {
+                exporting()
+                if let handOff {
+                    Button("Hand Off…", systemImage: "arrow.triangle.branch", action: handOff)
+                }
+            }
             if canManage {
                 Divider()
                 Button("Restart", systemImage: "arrow.clockwise", action: restart)
