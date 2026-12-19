@@ -2129,9 +2129,9 @@ def claude_version_event():
             if m.get("section", "main") == "main" and least \
                     and version_key(running) < version_key(least) <= version_key(installed):
                 needs.append(m.get("name") or m.get("id"))
-    # Only when the process itself says it's older: a conversation's lines keep the old version
-    # after a restart into a newer one until something new is written (a resumed one writes nothing).
-    newer = bool(RUNNING[0] and running and installed and version_key(installed) > version_key(running))
+    # A restart is seen through the process, re-read above until known; where it can't be read
+    # (no /proc), the conversation's version stands in.
+    newer = bool(running and installed and version_key(installed) > version_key(running))
     yield {"t": "version", "running": running, "installed": installed if newer else None, "needs": needs}
 
 
