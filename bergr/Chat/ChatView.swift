@@ -46,6 +46,12 @@ struct ChatView: View {
     /// The Claude Code version whose update banner was closed: it stays away until a newer one
     /// is installed.
     @AppStorage("chat.dismissedClaudeUpdate") private var dismissedUpdate = ""
+    /// A faint tick for each step the agent finishes (Settings, off by default).
+    @AppStorage(ChatHaptics.stepsKey) private var stepHaptics = false
+    @State private var lastStepTick = Date.distantPast
+    @State private var stepTicks = 0
+    @State private var jumps = 0
+    @State private var pagesLoaded = 0
     @State private var showingModels = false
     /// When this chat first saw the agent working, for a timer that doesn't restart on every
     /// redraw when herdr-core doesn't say when its status changed.
@@ -69,7 +75,10 @@ struct ChatView: View {
     #if os(macOS)
     private static let rowPage = 40
     #else
-    private static let rowPage = 150
+    /// A reply longer than this (about half a phone screen) opens at its start, not its end.
+    private static let longReplyWords = 90
+    // A screenful and then some: every row is laid out when the chat opens.
+    private static let rowPage = 40
     #endif
     /// Scrolled well up from the latest message: a button brings it back.
     @State private var awayFromLatest = false
@@ -346,6 +355,7 @@ struct ChatView: View {
     private var jumpButton: some View {
             let unseen = max(messageCount - seenMessages, 0)
             Button {
+                jumps += 1
                 scrollToLatest(animated: true)
             } label: {
                 HStack(spacing: 6) {
@@ -387,12 +397,39 @@ struct ChatView: View {
         }
     }
 
-    private var feedWatcher: some View {
-        let lastID: String? = feed.items.last?.id
+    /// Haptics for live moments in the chat you're watching (kept apart from `feedWatcher` so
+    /// each chain stays quick to type-check).
+    private var hapticsWatcher: some View {
+        let needsYou = self.needsYou
+        let state = self.state
+        let settled = feed.settled
         return Color.clear
-            .sensoryFeedback(.success, trigger: lastID) { _, _ in
-                if case .decision? = feed.items.last?.kind { return true } else { return false }
+            // The agent stopped for you (an approval or a question) while you watch: its own double tap.
+            // Not in the first seconds, when the status and the rows are still arriving.
+            .sensoryFeedback(.warning, trigger: needsYou) { (old: Bool, new: Bool) -> Bool in
+                !old && new && settled
             }
+            // The turn is over: working to done (not to blocked, which taps above).
+            .sensoryFeedback(.success, trigger: state) { (old: String?, new: String?) -> Bool in
+                settled && old == "working" && new == "done" && !needsYou
+            }
+            .sensoryFeedback(.impact(flexibility: .rigid, intensity: 0.7), trigger: jumps)
+            .sensoryFeedback(.selection, trigger: pagesLoaded)
+            .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.35), trigger: stepTicks)
+            .onChange(of: feed.toolOutput.count) { (old: Int, new: Int) in
+                // At most one every 3 s, so a burst of quick steps doesn't buzz.
+                guard stepHaptics, new > old, state == "working", settled,
+                      lastStepTick.timeIntervalSinceNow < -3 else { return }
+                lastStepTick = .now
+                stepTicks += 1
+            }
+    }
+
+    private var feedWatcher: some View {
+        return Color.clear
+            // A light tap when a reply lands live while you're at the latest.
+            .sensoryFeedback(.impact(weight: .light), trigger: feed.repliesLanded) { _, _ in !awayFromLatest }
+            .background(hapticsWatcher)
             .onChange(of: feed.items) { outbox.feedChanged(feed.items) }
     }
 
@@ -450,10 +487,10 @@ struct ChatView: View {
                     // of them changed, and only the changed ones are built (see `RowList`).
                     RowList(store: rowStore, epoch: epoch)
                 }
-
-                // The read conversation arrives in one step: fade it in where it lands (no slide).
                 .opacity(feed.items.isEmpty ? 0 : 1)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: feed.items.isEmpty)
+
+                // The read conversation arrives in one step: fade it in where it lands (no slide).
                 trailingRows(shownReplies: shownReplies, loose: loose, noMatches: noMatches, state: state)
             }
             .modifier(IdleHitTesting(state: scroll))
@@ -487,6 +524,38 @@ struct ChatView: View {
                     guard timeReveal.offset != 0 else { return }
                     withAnimation(reduceMotion ? nil : .spring(duration: 0.3)) { timeReveal.offset = 0 }
                 })
+        // A long reply that just arrived is laid out whole at once, so following the bottom jumped
+        // to its end and its words then filled in from its top, off screen. Show its start
+        // instead, where the words appear, and read down from there.
+        .onChange(of: feed.revealStart.max(by: { $0.value < $1.value })?.key) { _, id in
+            guard let id, !awayFromLatest, search == nil, let at = feed.items.lastIndex(where: { $0.id == id }),
+                  case .assistant(_, let blocks) = feed.items[at].kind,
+                  MarkdownBlock.totalWords(blocks) > Self.longReplyWords else { return }
+            var quiet = Transaction()
+            quiet.disablesAnimations = true
+            withTransaction(quiet) { position.scrollTo(id: id, anchor: .top) }
+        }
+        // Earlier rows load on their own as the top comes near (the button stays for VoiceOver):
+        // the bottom anchor keeps what you're reading still as they land above it. Keyed by the
+        // limit too, so it loads again if you're still near the top after a page.
+        .onScrollGeometryChange(for: Int.self) { geometry in
+            hidden > 0 && geometry.visibleRect.minY < 1500 ? rowLimit : -1
+        } action: { _, limit in
+            // Only while you scroll: not while the chat opens and settles at the bottom.
+            guard limit == rowLimit, hidden > 0, search == nil, scroll.scrolling else { return }
+            let first = shown.first?.id
+            rowLimit += Self.rowPage
+            pagesLoaded += 1
+            if bounce.tripped, let first { position.scrollTo(id: first, anchor: .top) }
+        }
+        // Past the end, nothing on screen: the conversation was read again shorter (coming back
+        // to the app) while the scroll stayed where it was, and the chat showed blank until
+        // scrolled. Back to the latest.
+        .onScrollGeometryChange(for: Bool.self) { g in
+            g.contentSize.height > 0 && g.visibleRect.minY > g.contentSize.height - 40
+        } action: { _, past in
+            if past { scrollToLatest(animated: false) }
+        }
         .onScrollPhaseChange { _, phase in
             if scroll.scrolling != phase.isScrolling { scroll.scrolling = phase.isScrolling }
             if phase == .interacting, bounce.tripped { bounce.reset() }
@@ -586,7 +655,7 @@ struct ChatView: View {
             hasher.combine(showsCodexActivity)
             hasher.combine(useClaudeTerminalHistory)
             if working {
-                hasher.combine(liveRunID == nil ? terminal?.status?.msg ?? terminal?.status?.title : nil)
+                hasher.combine(workingDetail)
                 hasher.combine(workingSince)
             }
             items.append(ChatTableItem(id: "chat.trailing", version: hasher.finalize()) {
@@ -707,19 +776,25 @@ struct ChatView: View {
         if search == nil, agent == .codex {
             CodexLiveCommandRow(model: model, palette: palette)
         }
-        if search == nil, state == "working", !waitingOnQuestion {
-            // herdr's status is mostly the agent's description of its current tool, which
-            // the live tool run above already shows; it only adds something between tools.
-            WorkingRow(agent: agent,
-                       detail: liveRunID == nil ? terminal?.status?.msg ?? terminal?.status?.title : nil,
-                       palette: palette, since: workingSince)
-                // Fades in by drawing alone, and makes way for the reply at once.
-                .modifier(ArriveIn(active: true, rise: false))
-                .transition(.identity)
-        }
-        // What's running now (sub-agents, background commands), under the working line where
-        // the eye already is; still shown after the turn ends while they run.
-        if !loose.isEmpty {
+        // Not while the conversation is still being read: the line popped in under the spinner,
+        // moved it, and went again when the rows landed (a flash at the bottom).
+        let showsWorking = search == nil && state == "working" && !waitingOnQuestion && !reading
+        if showsWorking {
+            // One block: the working line, the step running now under it, and what runs in the
+            // background (sub-agents, background commands) tucked under that.
+            VStack(alignment: .leading, spacing: 6) {
+                WorkingRow(agent: agent, detail: workingDetail, palette: palette, since: workingSince)
+                if !loose.isEmpty {
+                    SubagentGroup(agents: loose, palette: palette, open: loose.count <= 5)
+                        .padding(.leading, 28)
+                        .transition(.opacity)
+                }
+            }
+            // Fades in by drawing alone, and makes way for the reply at once.
+            .modifier(ArriveIn(active: true, rise: false))
+            .transition(.identity)
+        } else if !loose.isEmpty, !reading {
+            // Still shown after the turn ends while they run.
             SubagentGroup(agents: loose, palette: palette, open: loose.count <= 5)
                 .transition(.opacity)
         }
@@ -1406,6 +1481,8 @@ struct ChatView: View {
     /// One of Claude's question cards is waiting for an answer.
     /// The agent stopped on a question card that isn't answered yet (Codex's async questions don't
     /// stop it): no "working" line under the card then, even if the status still says working.
+    private var needsYou: Bool { state == "blocked" || waitingOnQuestion }
+
     private var waitingOnQuestion: Bool {
         guard let last = feed.items.last(where: { if case .question = $0.kind { return true }; return false }),
               let info = feed.questionInfo[last.id] else { return false }
@@ -1433,6 +1510,16 @@ struct ChatView: View {
     }
 
     private var liveRunID: String? { LiveRun.id(items: feed.items, working: state == "working") }
+
+    /// The line under the working phrase: the step running now (its own row above only lists the
+    /// finished ones), else herdr's status, which is mostly that same step between tool calls.
+    private var workingDetail: String? {
+        if liveRunID != nil, let last = feed.items.last, feed.toolOutput[last.id] == nil,
+           case .tool(let name, let summary) = last.kind {
+            return ToolRun.title([ToolRun.Step(id: "", name: name, summary: summary)])
+        }
+        return terminal?.status?.msg ?? terminal?.status?.title
+    }
 
     private var rows: [Row] {
         var rows: [Row] = []
@@ -1486,8 +1573,6 @@ struct ChatView: View {
         var agents: [ChatFeed.SubagentInfo] = []
         var running = false
         var waiting = false
-        /// When an assistant message arrived, while it reveals.
-        var reveal: Date?
         // A question card.
         var info: ChatFeed.QuestionInfo?
         var earlierOpen = false
@@ -1516,8 +1601,6 @@ struct ChatView: View {
             key.waiting = state == "blocked" && id == tools.lastRowID
         case .item(let item):
             switch item.kind {
-            case .assistant:
-                key.reveal = feed.revealStart[item.id]
             case .blocked:
                 key.waiting = blockedSending.contains(item.id)
             case .question:
@@ -1574,13 +1657,9 @@ struct ChatView: View {
                 }
             case .assistant(let text, let blocks):
                 VStack(alignment: .leading, spacing: 10) {
-                    Group {
-                        if !key.reduceMotion, let since = key.reveal {
-                            RevealingMarkdown(blocks: blocks, palette: palette, since: since)
-                        } else {
-                            MarkdownView(blocks: blocks, palette: palette)
-                        }
-                    }
+                    // Whole as it arrived: the agents write only finished replies, so nothing is
+                    // faked as streaming (the row fades in, a long one lands at its start).
+                    MarkdownView(blocks: blocks, palette: palette)
                     let images = FileLoader.imagePaths(in: text)
                     if !images.isEmpty, let session, !session.host.isDemo {
                         let loader = FileLoader(windows: session.isWindowsHost) { try await session.commandOutput($0) }
@@ -2144,39 +2223,6 @@ enum LiveRun {
     }
 }
 
-/// A new reply: its words appear over a second or so, in place (the full text is already laid out).
-private struct RevealingMarkdown: View {
-    let blocks: [MarkdownBlock]
-    let palette: ChatPalette
-    let since: Date
-    @State private var done = false
-    /// Off screen or with the app inactive the timeline stops; back after the reveal, it shows all.
-    @State private var visible = true
-    @Environment(\.scenePhase) private var scenePhase
-
-    var body: some View {
-        let total = MarkdownBlock.totalWords(blocks)
-        let duration = RevealSchedule.duration(totalWords: total)
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: done || !visible || scenePhase != .active)) { context in
-            let words = RevealSchedule.revealedWords(elapsed: context.date.timeIntervalSince(since),
-                                                     totalWords: total, reduceMotion: false)
-            MarkdownView(blocks: blocks, palette: palette, revealed: done || words >= total ? nil : words)
-        }
-        .onAppear { visible = true; finishIfOver(duration) }
-        .onDisappear { visible = false }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { finishIfOver(duration) } }
-        .task {
-            let left = duration - Date.now.timeIntervalSince(since)
-            if left > 0 { try? await Task.sleep(for: .seconds(left + 0.1)) }
-            done = true
-        }
-    }
-
-    private func finishIfOver(_ duration: Double) {
-        if !done, Date.now.timeIntervalSince(since) >= duration { done = true }
-    }
-}
-
 private struct UserBubble: View {
     let text: String
     let palette: ChatPalette
@@ -2365,12 +2411,6 @@ struct ToolRun: View {
     var summaries: ToolOutputSummaries = .shared
     @State private var open = false
     @Environment(\.scenePhase) private var summaryScenePhase
-    /// The tallest the live run's output box has been (lines): it doesn't shrink mid-run.
-    @State private var outputLines = 0
-    /// The running step has printed nothing for a while: its empty box (kept at the last output's
-    /// height so quick steps don't jump the chat) folds to the "Waiting for output…" line instead
-    /// of leaving a tall blank gap through a long step.
-    @State private var waitedLong = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .footnote) private var outputLine = 16.0
 
@@ -2411,7 +2451,29 @@ struct ToolRun: View {
     }
     /// The one-line summary of that output, once written on the device.
     private var digest: String? { digestStep.flatMap { summaries.summary(for: $0.id) } }
+    /// The second line as shown: the summary once written, and until then the output's last line,
+    /// so the row has its final height from the start. (The line appearing later, once the
+    /// on-device model answered, grew the row and moved the conversation on opening it.)
+    private var digestLine: String? {
+        guard let step = digestStep else { return nil }
+        if let digest { return digest }
+        guard OnDeviceText.isAvailable, let output = step.output else { return nil }
+        return Self.lastLine(output)
+    }
 
+
+    /// The last line with text, scanning back from the end (an output can be long).
+    static func lastLine(_ text: String) -> String? {
+        var end = text.endIndex
+        while end > text.startIndex {
+            let start = text[..<end].lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
+            let line = text[start..<end].trimmingCharacters(in: .whitespaces)
+            if !line.isEmpty { return line }
+            guard start > text.startIndex else { break }
+            end = text.index(before: start)
+        }
+        return nil
+    }
 
     static func title(_ steps: [Step]) -> String {
         if steps.count == 1, let step = steps.first {
@@ -2542,10 +2604,9 @@ struct ToolRun: View {
     private static let recent = 3
 
     private var live: some View {
-        let shown = Array(steps.suffix(Self.recent))
-        let earlier = steps.count - shown.count
-        let newestOutput = steps.last?.output
-        let lastOutput = newestOutput ?? steps.dropLast().last(where: { $0.output != nil })?.output
+        // The step running now shows under the working line; this lists the finished ones.
+        let shown = Array(steps.dropLast().suffix(Self.recent))
+        let earlier = max(0, steps.count - 1 - shown.count)
         return VStack(alignment: .leading, spacing: 0) {
             if earlier > 0 {
                 HStack(spacing: 8) {
@@ -2566,70 +2627,23 @@ struct ToolRun: View {
                 }
             }
             ForEach(shown, id: \.id) { step in
-                let newest = step.id == steps.last?.id
                 HStack(spacing: 8) {
-                    Group {
-                        if newest {
-                            Image(systemName: "ellipsis")
-                                .symbolEffect(.variableColor.iterative, options: .repeating, isActive: !reduceMotion)
-                        } else {
-                            Image(systemName: "checkmark")
-                        }
-                    }
-                    .font(.footnote)
-                    .frame(width: 18)
+                    Image(systemName: "checkmark")
+                        .font(.footnote)
+                        .frame(width: 18)
                     Text(Self.title([step]))
-                        .font(newest ? .footnote.weight(.medium) : .footnote)
+                        .font(.footnote)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                        .shimmer(palette: palette, active: newest)
                     Spacer(minLength: 0)
                 }
                 .frame(minHeight: 28, alignment: .leading)
                 .accessibilityElement(children: .combine)
-                .accessibilityLabel((newest ? "Running: " : "") + Self.title([step]))
+                .accessibilityLabel(Self.title([step]))
                 .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 8)))
             }
-            if lastOutput != nil, newestOutput == nil, waitedLong {
-                Text("Waiting for output…")
-                    .font(.footnote)
-                    .foregroundStyle(palette.secondary)
-                    .padding(.leading, 26)
-                    .frame(minHeight: 28, alignment: .leading)
-                    .transition(.opacity)
-            } else if let lastOutput {
-                // Until the new step prints, the box keeps its size but not the last step's text:
-                // under the running step, that text read as its output.
-                outputBlock(lastOutput, minLines: outputLines)
-                    .opacity(newestOutput == nil ? 0 : 1)
-                    .overlay(alignment: .topLeading) {
-                        if newestOutput == nil {
-                            Text("Waiting for output…")
-                                .font(.footnote)
-                                .foregroundStyle(palette.secondary)
-                                .padding(10)
-                        }
-                    }
-                    .padding(.leading, 26)
-                    .padding(.top, 2)
-                    .transition(.opacity)
-            }
-        }
-        .onChange(of: lastOutput.map(Self.lineCount) ?? 0, initial: true) { _, n in
-            outputLines = max(outputLines, min(n, 8))
-        }
-        .task(id: newestOutput == nil ? steps.last?.id : nil) {
-            // Only output unfolds it: a next silent step stays folded (unfolding would show the
-            // old blank box again for 2 s, then fold: a flicker).
-            guard newestOutput == nil, steps.last != nil else { waitedLong = false; return }
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled else { return }
-            // Folded: the next output starts a fresh box at its own height.
-            waitedLong = true
-            outputLines = 0
         }
         .animation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.35), value: steps.map(\.id))
-        .animation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.35), value: outputLines)
     }
 
     private func earlierKey(_ earlier: Int) -> String {
@@ -2697,8 +2711,8 @@ struct ToolRun: View {
                                 .font(.footnote)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
-                            if let digest {
-                                Text(digest)
+                            if let digestLine {
+                                Text(digestLine)
                                     .font(.footnote)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
@@ -2750,7 +2764,7 @@ struct ToolRun: View {
         .foregroundStyle(palette.secondary)
         // Keep the control from adding air between messages; not with the second line, which
         // makes the row taller than the control (pulling it in clipped both lines).
-        .padding(.vertical, digest == nil || running || waiting ? -max(0, (PlatformMetrics.controlHeight - 24) / 2) : 0)
+        .padding(.vertical, digestLine == nil || running || waiting ? -max(0, (PlatformMetrics.controlHeight - 24) / 2) : 0)
     }
 }
 
@@ -2841,14 +2855,14 @@ struct WorkingRow: View {
             WorkingLine(since: since, pool: pool, width: width, palette: palette)
             // What herdr-core says the agent is doing, on a line of its own under the phrase:
             // sharing the phrase's line, a long phrase squeezed it to "…" and it seemed missing.
-            if let detail, !detail.isEmpty {
-                Text(detail)
-                    .font(.footnote)
-                    .foregroundStyle(palette.secondary)
-                    .lineLimit(2)
-                    .padding(.leading, 28)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
+            // Always there, one line: the step changing (or none between steps) never moves the chat.
+            Text(detail.flatMap { $0.isEmpty ? nil : $0 } ?? " ")
+                .font(.footnote)
+                .foregroundStyle(palette.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.leading, 28)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0; refreshPool() }
         .onChange(of: typeSize) { refreshPool() }
@@ -4024,8 +4038,14 @@ private struct ArriveIn: ViewModifier {
             .opacity(waiting ? 0 : 1)
             .offset(y: waiting && rise && !reduceMotion ? 10 : 0)
             .onAppear {
-                guard active, !landed else { return }
+                guard !landed else { return }
+                // Drawn first as an old row: it has landed. (It stayed hidden when it was later
+                // taken for new: a row that's already there doesn't appear again.)
+                guard active else { landed = true; return }
                 withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.35)) { landed = true }
+            }
+            .onChange(of: active) { _, now in
+                if now, !landed { landed = true }
             }
     }
 }

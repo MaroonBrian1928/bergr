@@ -21,6 +21,7 @@ struct HandOffTests {
         #expect(HandOff.readsNatively(.claude, path: "/home/u/.claude/projects/-x/abc.jsonl"))
         #expect(HandOff.readsNatively(.codex, path: "/home/u/.codex/sessions/2026/12/19/rollout-x.jsonl"))
         #expect(!HandOff.readsNatively(.antigravity, path: "/home/u/.gemini/antigravity-cli/conversations/x.db"))
+        #expect(HandOff.readsNatively(.antigravity, path: "/home/u/.gemini/antigravity-cli/brain/x/.system_generated/logs/transcript.jsonl"))
         #expect(!HandOff.readsNatively(.claude, path: nil))
     }
 

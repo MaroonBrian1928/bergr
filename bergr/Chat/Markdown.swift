@@ -1,40 +1,49 @@
 import SwiftUI
 
-/// Inline Markdown, parsed once when its block is parsed. Both palettes' colors are applied then,
-/// so drawing a block applies no attributes and parses nothing.
+/// Inline Markdown, parsed once when its block is parsed. Its colors (and link detection) are
+/// applied the first time it's drawn in a palette and kept: a long conversation's old replies,
+/// never scrolled to, are never styled, and a reply is styled for the one look in use, not all.
 struct MarkdownInline: Hashable, ExpressibleByStringLiteral {
     let source: String
     /// Words as rendered (markdown marks removed).
     let words: Int
-    private let light: AttributedString
-    private let dark: AttributedString
-    /// Per look id, styled once like the other two.
-    private let looks: [String: AttributedString]
+    private let plain: AttributedString
+    private let cache = StyleCache()
 
     init(_ source: String) {
         self.source = source
-        let plain = Self.markup(source)
+        plain = Self.markup(source)
         words = Self.plainWords(plain)
-        light = Self.styled(plain, palette: .of(.light))
-        dark = Self.styled(plain, palette: .of(.dark))
-        var looks: [String: AttributedString] = [:]
-        for look in AppLook.all {
-            for dark in [false, true] where LookStyle.find(look.id, dark: dark) != nil {
-                looks[Self.lookKey(look.id, dark)] = Self.styled(plain, palette: .of(style: .look(look.id, dark: dark)))
-            }
-        }
-        self.looks = looks
     }
 
     init(stringLiteral value: String) { self.init(value) }
 
     /// The text in the palette's colors, ready to draw.
     func styled(_ palette: ChatPalette) -> AttributedString {
+        let key: String
+        let use: ChatPalette
         switch palette.style {
-        case .light: light
-        case .dark: dark
-        case .look(let id, let isDark): looks[Self.lookKey(id, isDark)] ?? (isDark ? dark : light)
+        case .light: key = "light"; use = palette
+        case .dark: key = "dark"; use = palette
+        case .look(let id, let isDark):
+            if LookStyle.find(id, dark: isDark) != nil {
+                key = Self.lookKey(id, isDark); use = palette
+            } else {
+                key = isDark ? "dark" : "light"; use = .of(isDark ? .dark : .light)
+            }
         }
+        if let done = cache.get(key) { return done }
+        let made = Self.styled(plain, palette: use)
+        cache.set(key, made)
+        return made
+    }
+
+    /// Styled text per palette, shared by copies of one inline; drawn from any thread.
+    private nonisolated final class StyleCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var map: [String: AttributedString] = [:]
+        func get(_ key: String) -> AttributedString? { lock.lock(); defer { lock.unlock() }; return map[key] }
+        func set(_ key: String, _ value: AttributedString) { lock.lock(); map[key] = value; lock.unlock() }
     }
 
     private static func lookKey(_ id: String, _ dark: Bool) -> String { dark ? id + "|dark" : id + "|light" }

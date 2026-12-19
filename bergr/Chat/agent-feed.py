@@ -670,7 +670,7 @@ def tool_summary(args):
     # The agent's own description, then what actually runs: "List workspace files" / "ls -la ~/x".
     # Both go, one per line: the chat shows the first and opens to the second.
     what = first(("toolSummary", "description"))
-    does = first(("command", "cmd", "CommandLine", "file_path", "path", "AbsolutePath", "DirectoryPath",
+    does = first(("command", "cmd", "CommandLine", "file_path", "path", "Path", "AbsolutePath", "DirectoryPath",
                   "pattern", "query", "url", "prompt", "code"))
     if what and does and short(does) != short(what):
         return short(what) + "\n" + short(does, 400)
@@ -1796,7 +1796,13 @@ class Antigravity:
             last = json.load(open(os.path.join(self.base, "cache", "last_conversations.json")))
         except Exception:
             last = {}
-        conv = last.get(CWD) if isinstance(last, dict) else None
+        conv = None
+        if isinstance(last, dict):
+            # The folder as agy wrote it, else the same folder by another path (a symlink).
+            conv = last.get(CWD)
+            if conv is None:
+                real = os.path.realpath(CWD)
+                conv = next((v for k, v in last.items() if os.path.realpath(k) == real), None)
         # A resumed conversation (`agy --conversation <id>`): its file predates this process.
         if HINT:
             f = os.path.join(self.base, "conversations", f"{HINT}.db")
@@ -1808,24 +1814,84 @@ class Antigravity:
                 with open(f"/proc/{PID}/cmdline", "rb") as fh:
                     args = fh.read().split(b"\0")
             except OSError:
-                args = []
+                # No /proc (macOS): ps prints the arguments, split on spaces (enough for flags).
+                try:
+                    args = subprocess.run(["ps", "-o", "args=", "-p", str(PID)], capture_output=True,
+                                          timeout=2).stdout.split()
+                except Exception:
+                    args = []
             self.continued = b"-c" in args or b"--continue" in args
         if conv:
             f = os.path.join(self.base, "conversations", f"{conv}.db")
             # Written since the agent started; or `agy -c`, which continues the folder's entry; or
             # an entry that changed since (its /resume picker), whose file may not be written yet.
-            if os.path.exists(f) and (fresh(f) or self.continued or conv != self.first_entry):
+            # The -wal too: agy keeps SQLite in WAL mode, and the .db's own time lags behind it.
+            if os.path.exists(f) and (fresh(f) or fresh(f + "-wal") or self.continued or conv != self.first_entry):
                 return f
         # Only this folder's conversation, by its entry above: Antigravity writes none until the
         # first prompt, and meanwhile another agy elsewhere may be writing its own (CLI 1.6.1
         # updates the entry as it creates the file), so until then there is none.
         return None
 
-    def rows(self, path, since):
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+    @staticmethod
+    def transcript(path):
+        """agy's own JSON Lines transcript of a conversation (CLI 1.6.1:
+        brain/<id>/.system_generated/logs/transcript.jsonl), written as steps complete."""
+        conv = os.path.basename(path)[:-3] if path.endswith(".db") else ""
+        f = os.path.join(Antigravity.base, "brain", conv, ".system_generated", "logs", "transcript.jsonl")
+        return f if conv and os.path.isfile(f) else None
+
+    def json_rows(self, f, since):
+        """(step_index, "json", record) from the transcript, read on from where it stopped last."""
+        cache = getattr(self, "_jl", None)
+        if not cache or cache[0] != f:
+            cache = self._jl = [f, 0, b"", []]
         try:
-            return db.execute("select idx, step_type, step_payload from steps where idx >= ? order by idx",
-                              (since,)).fetchall()
+            with open(f, "rb") as fh:
+                fh.seek(0, 2)
+                if fh.tell() < cache[1]:  # rewritten (compacted): read it again
+                    cache[1:] = [0, b"", []]
+                fh.seek(cache[1])
+                data = fh.read()
+        except OSError:
+            return None
+        cache[1] += len(data)
+        data = cache[2] + data
+        end = data.rfind(b"\n") + 1
+        cache[2] = data[end:]
+        for line in data[:end].splitlines():
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(d, dict) and isinstance(d.get("step_index"), int):
+                cache[3].append((d["step_index"], "json", d))
+        return [r for r in cache[3] if r[0] >= since]
+
+    def rows(self, path, since):
+        # The JSON Lines transcript when agy wrote one: no SQLite (whose read-only opens failed
+        # now and then on a Mac), the same reader as Claude's and Codex's.
+        f = self.transcript(path)
+        if f:
+            got = self.json_rows(f, since)
+            if got is not None:
+                return got
+        query = "select idx, step_type, step_payload from steps where idx >= ? order by idx"
+        try:
+            db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+            try:
+                return db.execute(query, (since,)).fetchall()
+            finally:
+                db.close()
+        except sqlite3.Error:
+            pass
+        # Read-only failed once for about a minute on a Mac (agy CLI 1.6.1 between writes, its
+        # -wal and -shm gone): a connection that may recreate them, on the existing file only
+        # (mode=rw never creates one), and that can't write (query_only).
+        db = sqlite3.connect(f"file:{path}?mode=rw", uri=True, timeout=2)
+        try:
+            db.execute("PRAGMA query_only=ON")
+            return db.execute(query, (since,)).fetchall()
         finally:
             db.close()
 
@@ -1856,6 +1922,9 @@ class Antigravity:
         return out, offset + end
 
     def parse_row(self, idx, kind, payload):
+        if kind == "json":
+            yield from self.parse_json(idx, payload)
+            return
         payload = payload or b""
         if kind == 14:
             text = pb_str(payload, 19, 2)
@@ -1869,6 +1938,41 @@ class Antigravity:
             for n, call in enumerate(pb_get(payload, 20, 7)):
                 name = pb_str(call, 2) or "tool"
                 yield {"t": "tool", "id": f"s{idx}.{n}", "name": name, "summary": tool_summary(pb_str(call, 3))}
+
+    def parse_json(self, idx, d):
+        """The same events from a transcript record as parse_row gives from the database."""
+        kind, text = d.get("type"), d.get("content")
+        if kind == "USER_INPUT":
+            text = agy_request(text or "")
+            if text.strip():
+                yield {"t": "msg", "id": f"s{idx}", "role": "user", "text": text}
+        elif kind == "PLANNER_RESPONSE":
+            if isinstance(text, str) and text.strip():
+                yield {"t": "msg", "id": f"s{idx}", "role": "assistant", "text": text}
+                yield from linked_images(f"s{idx}", text)
+            for n, call in enumerate(d.get("tool_calls") or []):
+                if isinstance(call, dict):
+                    yield {"t": "tool", "id": f"s{idx}.{n}", "name": call.get("name") or "tool",
+                           "summary": tool_summary(agy_args(call.get("args")))}
+
+
+def agy_request(text):
+    """What the user typed: agy wraps it as <USER_REQUEST>…</USER_REQUEST> plus metadata."""
+    m = re.search(r"<USER_REQUEST>\n?(.*?)\n?</USER_REQUEST>", text, re.S)
+    return m.group(1) if m else text
+
+
+def agy_args(args):
+    """A transcript's tool arguments are JSON-encoded strings ("\"git log\""): decoded."""
+    out = {}
+    for k, v in (args or {}).items():
+        if isinstance(v, str):
+            try:
+                v = json.loads(v)
+            except ValueError:
+                pass
+        out[k] = v
+    return out
 
 
 CLAUDE_BUILTINS = [
@@ -2135,7 +2239,8 @@ def claude_version_event():
     yield {"t": "version", "running": running, "installed": installed if newer else None, "needs": needs}
 
 
-MODELS_SEEN = [None, 0, 0]  # file, its mtime, ticks since the last check
+MODELS_SEEN = [None, 0, 0]
+MODELS_BUSY = threading.Lock()  # file, its mtime, ticks since the last check
 
 
 def refresh_models(force=False):
@@ -2156,6 +2261,16 @@ def refresh_models(force=False):
             emit(ev)
     if force or (f, mtime) != tuple(MODELS_SEEN[:2]):
         MODELS_SEEN[0], MODELS_SEEN[1] = f, mtime
+        if AGENT == "antigravity" and threading.current_thread() is threading.main_thread():
+            # `agy models` asks the network (up to 20 s): off the loop that reads the
+            # conversation, one at a time.
+            if not MODELS_BUSY.locked():
+                def run():
+                    with MODELS_BUSY:
+                        emit({"t": "models", "items": list_models()})
+                        flush()
+                threading.Thread(target=run, daemon=True).start()
+            return
         emit({"t": "models", "items": list_models()})
         if AGENT == "claude" and CLAUDE_VERSION[0] and not force:
             for ev in claude_version_event():
@@ -2321,6 +2436,12 @@ def follow_jsonl(source):
                                         or STATE["need_ping"] or later):
                 sent_cursor, sent_at = here, time.time()
                 emit({"t": "cursor", "session": here[0], "offset": here[1]})
+            if STATE["need_ping"]:
+                # The chat shows on this ping: before sub-agents, background jobs and the model
+                # list below (lsof alone can take seconds), which follow it.
+                STATE["need_ping"] = False
+                emit({"t": "ping"})
+                flush()
         if path and hasattr(source, "subagents") and time.time() - sub_at >= 2:
             sub_at = time.time()
             try:
@@ -2428,6 +2549,11 @@ def antigravity_statusline():
 def follow_antigravity(source):
     path, since, tick, history, said_none = None, 0, 0, 0, False
     statusline = None
+    # The last few steps are read again every second while they fill in: only what changed is
+    # sent, as the JSONL agents do.
+    sent = {}
+    read_ok = False
+    told = None
     while True:
         now = source.locate() if tick % 5 == 0 else path
         if tick % 5 == 0:
@@ -2442,8 +2568,11 @@ def follow_antigravity(source):
         tick += 1
         if now and now != path:
             path, since, history, said_none = now, 0, 0, False
+            sent = {}
+            read_ok = False
             emit({"t": "reset", "agent": AGENT, "session": os.path.basename(now)})
-            emit({"t": "transcript", "path": now})
+            told = source.transcript(now) or now
+            emit({"t": "transcript", "path": told})
             STATE["need_ping"] = True
             MODELS_SEEN[2] = 300  # A new conversation: look at the model list again.
             # A reset clears what the app knows: send the model and mode again.
@@ -2453,11 +2582,27 @@ def follow_antigravity(source):
         if path:
             try:
                 rows = source.rows(path, since)
+                read_ok = True
             except Exception:
                 rows = []
+            # A new conversation's transcript.jsonl appears with its first step: point at it then.
+            tpath = source.transcript(path)
+            if tpath and tpath != told:
+                told = tpath
+                emit({"t": "transcript", "path": tpath})
+            seen = {}
             for idx, kind, payload in rows:
                 for ev in source.parse_row(idx, kind, payload):
+                    key = (ev.get("t"), ev.get("id"))
+                    if key[1] is not None:
+                        body = json.dumps(ev, sort_keys=True)
+                        seen[key] = body
+                        if sent.get(key) == body:
+                            continue
                     emit(ev)
+            # Only the steps read again next time are kept to compare with.
+            if rows:
+                sent = seen
             # Steps fill in while they run: read the last few again next time (the app upserts).
             if rows:
                 since = max(since, rows[-1][0] - 2)
@@ -2468,9 +2613,14 @@ def follow_antigravity(source):
             said_none = True
             emit({"t": "none"})
         refresh_models()
-        keepalive()
+        # No ping (it tells the app it has the whole conversation) until it could be read once:
+        # a failed read pinged an empty chat that stayed blank. Past the app's 45 s it reconnects
+        # and the new helper tries again.
+        if read_ok or not path:
+            keepalive()
         flush()
-        intro()
+        if read_ok or not path:
+            intro()
         time.sleep(1)
 
 
@@ -2483,7 +2633,7 @@ def intro():
     if not INTRO[0]:
         INTRO[0] = True
         emit({"t": "commands", "items": list_commands()})
-        refresh_models(force=True)
+        refresh_models(force=True)  # Antigravity's runs in the background (see there)
 
 
 def read_usage_once(source):

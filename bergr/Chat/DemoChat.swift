@@ -896,6 +896,12 @@ extension ChatFeed {
         }
     }
 
+    /// More of the answer when the message asks for something long: several screens of it, to
+    /// see how a long reply lands (LongReplyTests).
+    static let longDemoTail = (1...6).map { n in
+        "Step \(n): check that each server reports the same build, that the cache is warm before the old process exits, and that the health checks stay green for five minutes; if any of them fails, roll that one server back on its own and leave the others where they are.\n\n"
+    }.joined()
+
     /// The fake agent hears a reply: it shows up, a few steps run, then an answer comes.
     func demoUserSaid(_ text: String) {
         let n = items.count
@@ -943,7 +949,7 @@ extension ChatFeed {
 
             Rolling it forward takes about a minute and does not drop connections, since the cache warms up before the old process exits. I would remove the pin in the same change so that the next deploy does not skip it again.
 
-            Want me to roll `gamma` forward now?
+            \(text.contains("long") ? Self.longDemoTail : "")Want me to roll `gamma` forward now?
             """])
             demoWorking = false
         }

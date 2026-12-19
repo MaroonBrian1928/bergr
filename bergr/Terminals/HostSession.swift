@@ -224,6 +224,8 @@ final class HostSession {
         }
         let paused = pausedFeeds.removeValue(forKey: address)
         let feed = paused?.agent == agent ? paused!.feed : ChatFeed()
+        // Its saved copy: shown at once when the app opens the chat cold.
+        if !host.isDemo { feed.snapshotKey = "\(host.id)-\(address)-\(agent.rawValue)-\(pid)" }
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             if self.host.isDemo {

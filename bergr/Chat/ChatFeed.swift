@@ -200,6 +200,8 @@ final class ChatFeed {
     /// Assistant messages that arrived while the chat was open (not the backlog), by arrival time:
     /// their text reveals word by word.
     private(set) var revealStart: [String: Date] = [:]
+    /// Counts replies that arrived live (not ones read back on catch-up): the chat taps once for each.
+    private(set) var repliesLanded = 0
     /// Items that joined while the conversation was on screen (or since it was last shown, when
     /// read again), and when: the chat fades those in. Set before they're shown, so the very
     /// first frame of a new row already knows it is new.
@@ -227,7 +229,13 @@ final class ChatFeed {
     }
     private(set) var questionInfo: [String: QuestionInfo] = [:]
     /// The backlog is in: items that arrive from now on are live.
-    private(set) var caughtUp = false
+    private(set) var caughtUp = false {
+        // What a resume or a re-read replays arrives in the moments after: not live, no taps.
+        didSet { if caughtUp && !oldValue { quietUntil = .now.addingTimeInterval(1.5) } }
+    }
+    private var quietUntil = Date.distantFuture
+    /// Caught up and past the replay right after: what changes now happens live, while you watch.
+    var settled: Bool { caughtUp && Date.now >= quietUntil }
     @ObservationIgnored private var trace: FirstPaintTrace?
     private(set) var usage: Usage?
 
@@ -326,6 +334,7 @@ final class ChatFeed {
             phase = .failed("The chat helper is missing from the app.")
             return
         }
+        await restoreSnapshot()
         await run(makeLaunch: {
             // On a reconnect, name the conversation already shown: the helper then finds it at
             // once instead of searching (Codex retries for ~0.5 s when its file isn't open).
@@ -481,6 +490,87 @@ final class ChatFeed {
         }
     }
 
+    // MARK: Saved copy
+
+    /// Where this chat's last read is saved (host, terminal, agent): set before `run`. Opened
+    /// cold (after the app was quit), the chat shows the saved copy at once and the helper
+    /// resumes from its cursor; a different conversation by then resets and replaces it.
+    @ObservationIgnored var snapshotKey: String?
+    /// The current conversation's lines since its reset, as the helper sent them.
+    @ObservationIgnored private var log: [Data] = []
+    @ObservationIgnored private var logBytes = 0
+    @ObservationIgnored private var savedAt = Date.distantPast
+    @ObservationIgnored private var replaying = false
+    /// Larger conversations aren't saved (a saved copy is read before anything shows).
+    private static let snapshotLimit = 6 << 20
+    /// Only what rebuilds the conversation: no pings, cursors or state that goes stale
+    /// (questions waiting for an answer, the queue), which the helper sends again anyway.
+    private static let snapshotTypes: Set<String> = ["msg", "tool", "toolout", "plan", "image", "usage", "models",
+                                                     "commands", "transcript", "statusline", "cwd", "version", "subagent"]
+
+    private func record(_ parsed: ChatEvent) {
+        guard snapshotKey != nil, !replaying, let raw = parsed.raw else { return }
+        if parsed.type == "reset" {
+            log = [raw]; logBytes = raw.count
+        } else if !log.isEmpty, Self.snapshotTypes.contains(parsed.type), raw.count < 512 << 10 {
+            log.append(raw); logBytes += raw.count
+        }
+    }
+
+    static func snapshotURL(_ key: String) -> URL? {
+        let name = String(key.map { $0.isLetter || $0.isNumber ? $0 : "_" })
+        return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("chats", isDirectory: true).appendingPathComponent(name + ".ndjson")
+    }
+
+    /// Saves the log with the cursor it reaches, at most every few seconds.
+    private func saveSnapshot() {
+        guard !replaying, let key = snapshotKey, let url = Self.snapshotURL(key), let cursor,
+              !log.isEmpty, Date.now.timeIntervalSince(savedAt) >= 3 else { return }
+        savedAt = .now
+        let lines = log
+        let tooBig = logBytes > Self.snapshotLimit
+        let head = (try? JSONSerialization.data(withJSONObject: ["session": cursor.session, "offset": cursor.offset])) ?? Data()
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            if tooBig { try? fm.removeItem(at: url); return }
+            try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            var data = Data(capacity: lines.reduce(head.count + 1) { $0 + $1.count + 1 })
+            data.append(head); data.append(0x0A)
+            for line in lines { data.append(line); data.append(0x0A) }
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
+    }
+
+    /// Shows the saved copy, if there is one and nothing is shown yet; the helper then resumes
+    /// from its cursor.
+    func restoreSnapshot() async {
+        guard items.isEmpty, phase == .loading, let key = snapshotKey, let url = Self.snapshotURL(key) else { return }
+        let read = Task.detached(priority: .userInitiated) { () -> (Cursor?, [ChatEvent]) in
+            guard let data = try? Data(contentsOf: url), let nl = data.firstIndex(of: 0x0A),
+                  let head = try? JSONSerialization.jsonObject(with: data[..<nl]) as? [String: Any],
+                  let session = head["session"] as? String, let offset = (head["offset"] as? NSNumber)?.intValue
+            else { return (nil, []) }
+            var splitter = ChatLineSplitter()
+            let events = splitter.feed(data[(nl + 1)...]).compactMap { ChatEvent.parse(line: $0) }
+            return (Cursor(session: session, offset: offset), events)
+        }
+        let (saved, events) = await read.value
+        guard let saved, events.first?.type == "reset", items.isEmpty, phase == .loading else { return }
+        trace = FirstPaintTrace(label: "snapshot")
+        var saw = false
+        for parsed in events {
+            try? await handle(parsed, sawConversation: &saw) {}
+        }
+        log = events.compactMap(\.raw); logBytes = log.reduce(0) { $0 + $1.count }
+        replaying = true
+        try? await handle(ChatEvent(event: ["t": "ping"], type: "ping"), sawConversation: &saw) {}
+        replaying = false
+        cursor = saved
+    }
+
+    typealias Cursor = ChatHelperLaunch.Cursor
+
     @ObservationIgnored private var lastHeard = Date.now
     @ObservationIgnored private var ready = false
 
@@ -498,117 +588,129 @@ final class ChatFeed {
             if Task.isCancelled { throw CancellationError() }
             trace?.count(bytes: chunk.count, events: events.count, parse: ContinuousClock.now - parseStart)
             for parsed in events {
-                let event = parsed.event
-                let type = parsed.type
-                switch type {
-                case "need-source":
+                try await handle(parsed, sawConversation: &sawConversation) {
                     // Stage 2 has no cached helper for this version: send it once.
                     try await Self.bounded(timeout: { try await Task.sleep(for: writeTimeout) }, onCancel: pipe.close) {
                         try await pipe.write(launch.sourceLine)
                     }
-                case "none":
-                    ready = true
-                    if !sawConversation { phase = .noConversation }
-                case "cursor":
-                    if let session = event["session"] as? String, let offset = (event["offset"] as? NSNumber)?.intValue {
-                        cursor = .init(session: session, offset: offset)
-                    }
-                case "resume":
-                    ready = true
-                    // Same conversation, only what follows the cursor is sent: what's on screen
-                    // stays exactly as it is (no re-read, no swap).
-                    sawConversation = true
-                    phase = .live
-                    if !caughtUp {
-                        caughtUp = true
-                        items = building
-                        building = []
-                    }
-                case "imagegone":
-                    if let id = event["id"] as? String, let at = index[id],
-                       case .imageOnDemand(let size, let w, let h, let user, _) = working[at].kind {
-                        working[at].kind = .imageOnDemand(size: size, width: w, height: h, fromUser: user, fetching: false)
-                    }
-                case "reset":
-                    transcriptPath = nil  // the new conversation's comes right after
-                    sawConversation = true
-                    cursor = nil
-                    // The transcript's file name: the conversation's id, for `claude --resume`.
-                    let id = (event["session"] as? String).map {
-                        $0.hasSuffix(".jsonl") ? String($0.dropLast(6)) : $0.hasSuffix(".db") ? String($0.dropLast(3)) : $0
-                    }
-                    // Read again into `building`; what's on screen (`items`, tool output, usage)
-                    // stays until the first ping, then swaps in. The same conversation read again
-                    // swaps in unchanged, so coming back to a chat doesn't flash.
-                    let rereading = phase == .live && id != nil && id == conversationID
-                    conversationID = id
-                    caughtUp = false
-                    building = []
-                    index = [:]
-                    pendingReplies = [:]
-                    revealStart = [:]
-                    if !rereading {
-                        toolOutput = [:]
-                        subagentMap = [:]
-                        usage = nil
-                    }
-                    phase = .live
-                case "usage":
-                    applyUsage(event)
-                case "models":
-                    models = (event["items"] as? [[String: Any]] ?? []).compactMap {
-                        guard let id = $0["id"] as? String else { return nil }
-                        return ModelOption(id: id, name: $0["name"] as? String ?? id,
-                                           description: $0["description"] as? String ?? "",
-                                           note: $0["note"] as? String, efforts: $0["efforts"] as? [String] ?? [],
-                                           defaultEffort: $0["default_effort"] as? String)
-                    }
-                case "transcript":
-                    transcriptPath = event["path"] as? String
-                case "statusline":
-                    statusLineOff = (event["on"] as? Bool) == false
-                case "cwd":
-                    agentFolder = event["path"] as? String
-                case "version":
-                    agentVersion = event["running"] as? String
-                    newerAgent = event["installed"] as? String
-                    modelsNeedingUpdate = event["needs"] as? [String] ?? []
-                case "commands":
-                    applyCommands(event)
-                case "msg", "tool", "toolout", "plan", "image", "question", "blocked":
-                    trace?.mark("first event")
-                    apply(event, type: type, prepared: parsed)
-                case "subagent":
-                    applySubagent(event)
-                case "queued":
-                    let now = event["items"] as? [String] ?? []
-                    if now != queued { queued = now }
-                case "ping":
-                    ready = true
-                    if !caughtUp {
-                        // Read again after coming back: what's new since the chat was last on
-                        // screen arrives like live messages (the agent's replies write
-                        // themselves out; the list animates them in), what's unchanged stays still.
-                        if !items.isEmpty {
-                            let shown = Set(items.map(\.id))
-                            for item in building where !shown.contains(item.id) {
-                                arrivedAt[item.id] = .now
-                                if case .assistant = item.kind { markReveal(item.id) }
-                            }
-                        }
-                        caughtUp = true
-                        items = building
-                        building = []
-                        trace?.mark("caught up")
-                        Task { @MainActor [trace] in trace?.mark("next main turn") }
-                    }
-                case "error":
-                    phase = .failed(event["text"] as? String ?? "The chat helper failed.")
-                default:
-                    break
                 }
             }
         }
+    }
+
+    /// One event from the helper (or from the saved copy, replayed when the chat opens).
+    private func handle(_ parsed: ChatEvent, sawConversation: inout Bool,
+                        needSource: () async throws -> Void) async throws {
+        let event = parsed.event
+        let type = parsed.type
+        record(parsed)
+            switch type {
+            case "need-source":
+                try await needSource()
+            case "none":
+                ready = true
+                if !sawConversation { phase = .noConversation }
+            case "cursor":
+                if let session = event["session"] as? String, let offset = (event["offset"] as? NSNumber)?.intValue {
+                    cursor = .init(session: session, offset: offset)
+                    saveSnapshot()
+                }
+            case "resume":
+                ready = true
+                // Same conversation, only what follows the cursor is sent: what's on screen
+                // stays exactly as it is (no re-read, no swap).
+                sawConversation = true
+                phase = .live
+                // What was missed while away follows: not live, no taps.
+                quietUntil = .now.addingTimeInterval(1.5)
+                if !caughtUp {
+                    caughtUp = true
+                    items = building
+                    building = []
+                }
+            case "imagegone":
+                if let id = event["id"] as? String, let at = index[id],
+                   case .imageOnDemand(let size, let w, let h, let user, _) = working[at].kind {
+                    working[at].kind = .imageOnDemand(size: size, width: w, height: h, fromUser: user, fetching: false)
+                }
+            case "reset":
+                transcriptPath = nil  // the new conversation's comes right after
+                sawConversation = true
+                cursor = nil
+                // The transcript's file name: the conversation's id, for `claude --resume`.
+                let id = (event["session"] as? String).map {
+                    $0.hasSuffix(".jsonl") ? String($0.dropLast(6)) : $0.hasSuffix(".db") ? String($0.dropLast(3)) : $0
+                }
+                // Read again into `building`; what's on screen (`items`, tool output, usage)
+                // stays until the first ping, then swaps in. The same conversation read again
+                // swaps in unchanged, so coming back to a chat doesn't flash.
+                let rereading = phase == .live && id != nil && id == conversationID
+                conversationID = id
+                caughtUp = false
+                building = []
+                index = [:]
+                pendingReplies = [:]
+                revealStart = [:]
+                if !rereading {
+                    toolOutput = [:]
+                    subagentMap = [:]
+                    usage = nil
+                }
+                phase = .live
+            case "usage":
+                applyUsage(event)
+            case "models":
+                models = (event["items"] as? [[String: Any]] ?? []).compactMap {
+                    guard let id = $0["id"] as? String else { return nil }
+                    return ModelOption(id: id, name: $0["name"] as? String ?? id,
+                                       description: $0["description"] as? String ?? "",
+                                       note: $0["note"] as? String, efforts: $0["efforts"] as? [String] ?? [],
+                                       defaultEffort: $0["default_effort"] as? String)
+                }
+            case "transcript":
+                transcriptPath = event["path"] as? String
+            case "statusline":
+                statusLineOff = (event["on"] as? Bool) == false
+            case "cwd":
+                agentFolder = event["path"] as? String
+            case "version":
+                agentVersion = event["running"] as? String
+                newerAgent = event["installed"] as? String
+                modelsNeedingUpdate = event["needs"] as? [String] ?? []
+            case "commands":
+                applyCommands(event)
+            case "msg", "tool", "toolout", "plan", "image", "question", "blocked":
+                trace?.mark("first event")
+                apply(event, type: type, prepared: parsed)
+            case "subagent":
+                applySubagent(event)
+            case "queued":
+                let now = event["items"] as? [String] ?? []
+                if now != queued { queued = now }
+            case "ping":
+                ready = true
+                if !caughtUp {
+                    // Read again after coming back: what's new since the chat was last on
+                    // screen arrives like live messages (the agent's replies write
+                    // themselves out; the list animates them in), what's unchanged stays still.
+                    if !items.isEmpty {
+                        let shown = Set(items.map(\.id))
+                        for item in building where !shown.contains(item.id) {
+                            arrivedAt[item.id] = .now
+                            if case .assistant = item.kind { markReveal(item.id) }
+                        }
+                    }
+                    caughtUp = true
+                    items = building
+                    building = []
+                    trace?.mark("caught up")
+                    Task { @MainActor [trace] in trace?.mark("next main turn") }
+                }
+            case "error":
+                phase = .failed(event["text"] as? String ?? "The chat helper failed.")
+            default:
+                break
+            }
     }
 
     /// A reveal lasts about 1.5 s, so entries older than this are finished: drop them.
@@ -827,7 +929,7 @@ final class ChatFeed {
                 if arrivedAt.count > 300 { arrivedAt = arrivedAt.filter { $0.value.timeIntervalSinceNow > -5 } }
             }
             working.append(Item(id: id, kind: kind))
-            if caughtUp, case .assistant = kind { markReveal(id) }
+            if caughtUp, case .assistant = kind { markReveal(id); if settled { repliesLanded &+= 1 } }
         }
     }
 
@@ -844,6 +946,8 @@ final class ChatFeed {
 nonisolated struct ChatEvent: @unchecked Sendable {
     let event: [String: Any]
     let type: String
+    /// The line as it came, kept for the chat's saved copy (see `ChatFeed.record`).
+    var raw: Data?
     /// An assistant reply's parsed markdown.
     var blocks: [MarkdownBlock]?
     /// An image's decoded bytes.
@@ -854,6 +958,7 @@ nonisolated struct ChatEvent: @unchecked Sendable {
         guard let event = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
               let type = event["t"] as? String else { return nil }
         var parsed = ChatEvent(event: event, type: type)
+        parsed.raw = line
         switch type {
         case "image":
             if let b64 = event["data"] as? String {

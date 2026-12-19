@@ -461,6 +461,8 @@ struct AnswerCard: View {
     var scope: ApprovalScope?
     @Environment(\.colorScheme) private var scheme
     @State private var tapped = 0
+    @State private var approvals = 0
+    @State private var refusals = 0
     @State private var changed = false
     @State private var loginError: String?
     /// The number of a dangerous prompt's Yes that was tapped once and waits for a second tap.
@@ -730,6 +732,8 @@ struct AnswerCard: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .sensoryFeedback(.impact(weight: .light), trigger: tapped)
+        .sensoryFeedback(.impact(weight: .heavy, intensity: 0.8), trigger: approvals)
+        .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.5), trigger: refusals)
         .task(id: danger == nil ? nil : commandText) {
             guard danger != nil else { return }
             await explain(commandText)
@@ -737,9 +741,9 @@ struct AnswerCard: View {
     }
 
     private func select(_ choice: AnswerChoice) {
-        tapped += 1
         let lines = model.frame.textLines
         guard AnswerParser.isStillShown(choice, in: lines) else {
+            tapped += 1
             changed = true
             Task {
                 try? await Task.sleep(for: .seconds(2.5))
@@ -747,6 +751,9 @@ struct AnswerCard: View {
             }
             return
         }
+        // Approving feels firm, anything else soft: the answer is felt before the screen changes.
+        let label = choice.label.lowercased()
+        if label.hasPrefix("yes") || label.hasPrefix("allow") || label.hasPrefix("approve") { approvals += 1 } else { refusals += 1 }
         if model.watching { model.setWatching(false) }
         if choice.number == 1, choice.label == "Yes", let scope,
            let command = ApprovalRuleMatcher.promptCommand(lines: lines, cols: model.frame.cols, agent: status?.app) {

@@ -16,6 +16,12 @@ struct SettingsView: View {
     @AppStorage(Appearance.key) private var appearance = Appearance.system
     /// Shake the phone to open Diagnostics (see ShakeToDiagnostics).
     @AppStorage(EchoPredictor.settingKey) private var predictTyping = false
+    @AppStorage(ChatHaptics.stepsKey) private var stepHaptics = false
+    #if os(iOS)
+    private static let stepHapticsNote = "\n\nFeel Each Finished Step taps faintly as the agent finishes each step in a chat you're watching, at most every few seconds."
+    #else
+    private static let stepHapticsNote = ""
+    #endif
     @AppStorage("bergr.shakeForDiagnostics") private var shakeForDiagnostics = true
     @AppStorage(TerminalTheme.lightKey) private var lightTheme = TerminalTheme.defaultLight
     @AppStorage(TerminalTheme.darkKey) private var darkTheme = TerminalTheme.defaultDark
@@ -415,10 +421,20 @@ struct SettingsView: View {
                         }
                     }
                     .frame(minHeight: 44)
+                    #if os(iOS)
+                    Toggle(isOn: $stepHaptics) {
+                        Label {
+                            Text("Feel Each Finished Step")
+                        } icon: {
+                            SettingsIcon("waveform.path", color: .pink)
+                        }
+                    }
+                    .frame(minHeight: 44)
+                    #endif
                 } header: {
                     Text("Appearance")
                 } footer: {
-                    Text("The terminal uses the light or dark theme to match the appearance. Pinch a terminal to change the size there too.\n\nPredict Typing shows what you type at a shell prompt before the machine echoes it, underlined, on connections slower than 120 ms. Never at password prompts or in full-screen programs.")
+                    Text("The terminal uses the light or dark theme to match the appearance. Pinch a terminal to change the size there too.\n\nPredict Typing shows what you type at a shell prompt before the machine echoes it, underlined, on connections slower than 120 ms. Never at password prompts or in full-screen programs." + Self.stepHapticsNote)
                 }
 
                 Section {

@@ -67,9 +67,11 @@ enum HandOff {
     }
 
     /// The conversation file can be read as it is (JSON Lines), or needs a readable copy.
+    /// Antigravity's too since its CLI writes transcript.jsonl (1.6.1); the database it had
+    /// before can't be read without decoding.
     static func readsNatively(_ agent: ChatAgent, path: String?) -> Bool {
         guard let path, path.hasPrefix("/") else { return false }
-        return agent != .antigravity && path.hasSuffix(".jsonl")
+        return path.hasSuffix(".jsonl")
     }
 
     /// What the next agent is told by default; an unsent draft goes after it.
@@ -251,15 +253,17 @@ struct HandOffSheet: View {
         }
     }
 
-    /// Claude's and Codex's own transcript, never a copy; Antigravity's chat as a readable copy.
+    /// The agent's own transcript, never a copy; only an Antigravity without one gets a copy.
     private var hasConversation: Bool {
-        from == .antigravity ? !transcript.isEmpty : HandOff.readsNatively(from, path: transcriptPath)
+        HandOff.readsNatively(from, path: transcriptPath) || (from == .antigravity && !transcript.isEmpty)
     }
+
+    private var copiesChat: Bool { from == .antigravity && !HandOff.readsNatively(from, path: transcriptPath) }
 
     private var readFooter: String {
         if !hasConversation { return "\(from.displayName)'s transcript of this conversation hasn't been found yet." }
-        return from == .antigravity
-            ? "Antigravity's conversation isn't readable as it is: it gets a private copy in ~/.bergr/handoffs, removed after a day."
+        return copiesChat
+            ? "This Antigravity conversation has no readable transcript: it gets a private copy in ~/.bergr/handoffs, removed after a day."
             : "It's pointed at \(from.displayName)'s own transcript of this conversation; nothing is copied."
     }
 
@@ -296,7 +300,7 @@ struct HandOffSheet: View {
                 guard let note = try await askForNote() else { return }
                 pointer = .note(note)
             case .transcript:
-                if from != .antigravity {
+                if !copiesChat {
                     guard HandOff.readsNatively(from, path: transcriptPath), let transcriptPath else {
                         error = readFooter
                         return
