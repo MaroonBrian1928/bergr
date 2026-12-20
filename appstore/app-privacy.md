@@ -2,13 +2,14 @@
 
 Based on what the app and the relay actually do (see privacy-policy.md and relay/src/index.js).
 
-**Do you or your third-party partners collect data from this app?** Yes. The only thing collected
-is the push token and the Live Activity's contents, and only when updates come through the helpers.
+**Do you or your third-party partners collect data from this app?** Yes, only with notifications on
+(they come through the helpers on the user's computers): the push token, and each computer's
+check-ins. The App Store build has no Live Activity and no "Bergr stays running" (Debug only).
 
 | Data type | Collected | Linked to the user | Tracking | Purpose |
 |---|---|---|---|---|
 | Identifiers → Device ID (the APNs push token) | Yes, only when updates come through the helpers | No (no account; the relay knows nothing else about the person) | No | App Functionality |
-| User Content → Other User Content (Live Activity counts, and agent names and status with "Numbers and names") | Yes, only with the Live Activity on through the helpers | No | No | App Functionality |
+| Other Data (each computer's check-in: its name, how many agents need you / are working / are done, the helper version, when it was last heard) | Yes, only with notifications on | No | No | App Functionality |
 
 Everything else: **not collected**. Specifically:
 
@@ -19,8 +20,16 @@ Everything else: **not collected**. Specifically:
 - Diagnostics, usage data: no analytics or crash reporting SDKs.
 - The hashed IP address used for rate limiting is handled by Cloudflare's rate limiter and not
   stored by Bergr; Apple treats data processed only transiently like this as not collected.
-- Location: "Bergr stays running" uses it on the device only to keep running; it is never sent, so
-  it is not collected.
+- Location: not used in the App Store build.
+- Check-ins are kept per computer and dropped 30 days after a computer stops sending them; all of
+  it goes when the registration is deleted (notifications off).
+- "Went quiet" alerts: the relay writes these itself from a check-in (computer name, agents
+  working), unencrypted, and sends them through APNs. Covered by the check-in row above.
+- Answers from notification buttons: sealed on the device for the computer, held by the relay at
+  most 10 minutes and deleted on pickup; the relay can't read them, so not collected.
+- Linked: the records hang off a random registration secret and the push token, with no account or
+  contact details. "Not linked" is our reading; declaring them linked is the safer choice if
+  unsure.
 
 **Tracking:** No. `PrivacyInfo.xcprivacy` declares `NSPrivacyTracking` false.
 

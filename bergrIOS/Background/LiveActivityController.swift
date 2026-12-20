@@ -166,7 +166,7 @@ final class LiveActivityController {
     init(sessions: SessionStore) { self.sessions = sessions }
 
     func start() {
-        guard !started else { return }
+        guard BuildFeatures.liveActivity, !started else { return }
         started = true
         let center = NotificationCenter.default
         center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -205,7 +205,7 @@ final class LiveActivityController {
     /// content was chosen (that content passes through the relay and Apple readable).
     nonisolated static let pushKey = LiveActivityKeys.push
     nonisolated static let contentKey = LiveActivityKeys.content
-    nonisolated static var pushEnabled: Bool { UserDefaults.standard.bool(forKey: pushKey) }
+    nonisolated static var pushEnabled: Bool { BuildFeatures.liveActivity && UserDefaults.standard.bool(forKey: pushKey) }
     nonisolated static var fullContent: Bool { UserDefaults.standard.string(forKey: contentKey) == "full" }
 
     /// Kept connected, the app updates the activity itself; otherwise the relay does, if set up.

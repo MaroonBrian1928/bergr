@@ -61,6 +61,7 @@ struct SettingsView: View {
     var addDemo: () -> Void = {}
 
     private static let sourceCode = URL(string: "https://github.com/MaroonBrian1928/bergr")!
+    static let privacyPolicy = URL(string: "https://bergr.dev/privacy.html")!
 
     /// A machine's helper line: its state, and which version it has (and which an update brings).
     private static func helperText(_ state: PushRegistration.HelperState?, installed: Int?) -> String {
@@ -217,6 +218,7 @@ struct SettingsView: View {
 
                 #if os(iOS)
                 // When Bergr isn't open: where updates come from, then what you get (either source).
+                if BuildFeatures.stayRunning {
                 Section {
                     Picker(selection: stayRunning) {
                         Text("Helpers on your computers").tag(false)
@@ -237,6 +239,7 @@ struct SettingsView: View {
                          ? "Bergr keeps running in the background and watches your computers itself. Agents' questions appear on the Lock Screen with buttons to answer them. Uses more battery, and needs \"Always\" location access to keep running. Bergr never stores or sends your location."
                          : "A small helper on each computer tells your phone what its agents are doing. Easy on the battery. When an agent asks for permission, the notification has buttons that open Bergr and answer it. Questions with more choices open the chat.")
                 }
+                }
                 #endif
 
                 Section {
@@ -249,6 +252,7 @@ struct SettingsView: View {
                     }
                     .frame(minHeight: 44)
                     #if os(iOS)
+                    if BuildFeatures.liveActivity {
                     Toggle(isOn: deliverySwitch($liveActivityPush)) {
                         Label {
                             Text("Live Activity")
@@ -280,11 +284,14 @@ struct SettingsView: View {
                         .font(.subheadline)
                         .frame(minHeight: 44)
                     }
+                    }
                     #endif
                 } footer: {
                     VStack(alignment: .leading, spacing: 6) {
                         #if os(iOS)
-                        Text("Notifications: when an agent needs you or finishes. Live Activity: how many agents need you, are working or are done.")
+                        Text(BuildFeatures.liveActivity
+                             ? "Notifications: when an agent needs you or finishes. Live Activity: how many agents need you, are working or are done."
+                             : "Notifications: when an agent needs you or finishes. A small helper on each computer sends them; easy on the battery.")
                         if liveActivityPush, !keepAlive.enabled, liveActivityContent == "full" {
                             Text("Names and status can be read by Apple and Bergr's push service on the way.")
                         }
@@ -515,6 +522,21 @@ struct SettingsView: View {
                                 Text("Source Code")
                             } icon: {
                                 SettingsIcon("chevron.left.forwardslash.chevron.right", color: .gray)
+                            }
+                        }
+                        .frame(minHeight: 44)
+                    }
+                    .tint(.primary)
+                    Link(destination: Self.privacyPolicy) {
+                        LabeledContent {
+                            Image(systemName: "arrow.up.forward")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        } label: {
+                            Label {
+                                Text("Privacy Policy")
+                            } icon: {
+                                SettingsIcon("hand.raised.fill", color: .blue)
                             }
                         }
                         .frame(minHeight: 44)

@@ -32,6 +32,7 @@ struct MacSettings: View {
                 Section("About Bergr") {
                     LabeledContent("Version", value: SettingsView.version)
                     Link("Source Code", destination: URL(string: "https://github.com/MaroonBrian1928/bergr")!)
+                    Link("Privacy Policy", destination: SettingsView.privacyPolicy)
                     Button("Open-Source Licenses…") { showingLicenses = true }
                     Button("Support Bergr…", systemImage: "heart") { showingTips = true }
                 }

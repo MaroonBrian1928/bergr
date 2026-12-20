@@ -1,6 +1,6 @@
 # Bergr privacy policy
 
-Effective November 10, 2026.
+Effective December 20, 2026.
 
 Bergr is an app for watching and talking to the coding agents on your own computers. It has no
 account, no analytics, no advertising and no tracking.
@@ -14,36 +14,45 @@ them. It is not sent to the developer or to anyone else.
 Your SSH keys are made and kept on your device (in the Secure Enclave where possible) and never
 leave it. The machines you add and your settings are stored on your device.
 
-## Notifications and Live Activity through the helpers (optional)
+## Notifications through the helpers (optional)
 
-Bergr can keep you informed while it isn't open in one of two ways, which you choose in Settings.
-
-**Helpers on your computers.** A small helper on each computer sends updates to your phone through
-Bergr's push relay. When you turn on notifications or the Live Activity this way, the relay stores:
+When you turn on notifications, a small helper on each of your computers sends updates to your
+device through Bergr's push relay. The relay stores:
 
 - your device's push token from Apple,
 - the app's identifier, and whether it's a development build,
-- when the registration was made.
+- when the registration was made, and your choices for the app icon badge and error alerts,
+- for each computer, its latest check-in: the computer's name, how many agents need you, are working
+  and are done, the helper's version, and when it was last heard from. These let Bergr tell you when
+  a computer goes quiet. A computer's check-in is dropped 30 days after it stops sending them.
 
 Notifications are encrypted on your computer with a key only your device has, and decrypted on your
-device: the relay passes them to Apple's push service without being able to read them.
+device: the relay passes them to Apple's push service without being able to read them. One kind is
+not: when a computer stops checking in while its agents were working, the relay itself writes a
+"went quiet" notification from that computer's check-in (its name and how many agents were working)
+and sends it through Apple's push service.
 
-The Live Activity is not encrypted. With "Numbers only", the relay receives and keeps, for each
-computer, how many agents need you, are working and are done. With "Numbers and names", it also
-receives each agent's name and short status, and Apple's push service and the relay can read them.
-The relay keeps only the latest update from each computer, drops a computer that stops sending
-updates, and deletes all of it when the Live Activity ends or you turn it off.
+When you answer an agent from a notification's buttons, the answer is encrypted on your device for
+that computer, and the relay holds it until the computer picks it up, at most 10 minutes; it's
+deleted once picked up. The relay can't read it.
 
 To limit abuse, the relay limits registrations per network address, using a one-way hash of the
-address rather than the address itself; Bergr doesn't store it. Turning both switches off, or
-removing a computer's helper, deletes the registration.
+address rather than the address itself; Bergr doesn't store it. Turning notifications off
+deletes the registration and everything stored with it. Removing a computer's helper stops its
+check-ins; that computer's last check-in is dropped after 30 days.
 
-The relay runs on Cloudflare Workers; updates are delivered by Apple Push Notification service.
+The relay runs on Cloudflare Workers; notifications are delivered by Apple Push Notification service.
 
-**Bergr stays running.** Bergr keeps its connections to your computers open in the background and
-shows notifications and the Live Activity itself; nothing goes through the relay. To stay running,
-Bergr asks for "Always" location access. It uses the least precise location iOS offers, only to keep
-running, and never stores or sends it.
+## Pairing a phone from the Mac
+
+When you pair an iPhone from Bergr on a Mac, the phone sends its SSH public key, encrypted so only
+that Mac can read it, through the relay. The relay holds it for at most five minutes, until the Mac
+picks it up. No private key leaves either device.
+
+## Dictation
+
+When you dictate a message, Bergr uses Apple's speech recognition, on your device when it supports
+that. Otherwise Apple processes the audio under Apple's own privacy policy.
 
 ## Children
 

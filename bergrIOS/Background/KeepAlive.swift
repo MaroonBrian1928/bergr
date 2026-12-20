@@ -11,7 +11,7 @@ final class KeepAlive: NSObject, CLLocationManagerDelegate {
     static let key = KeepAliveKey.value
 
     var enabled: Bool {
-        get { access(keyPath: \.enabled); return UserDefaults.standard.bool(forKey: Self.key) }
+        get { access(keyPath: \.enabled); return BuildFeatures.stayRunning && UserDefaults.standard.bool(forKey: Self.key) }
         set {
             withMutation(keyPath: \.enabled) { UserDefaults.standard.set(newValue, forKey: Self.key) }
             if newValue { requestPermissions() } else { stop() }
@@ -28,6 +28,7 @@ final class KeepAlive: NSObject, CLLocationManagerDelegate {
     }
 
     private func requestPermissions() {
+        guard BuildFeatures.stayRunning else { return }
         Task {
             _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
             manager.requestAlwaysAuthorization()
@@ -46,7 +47,7 @@ final class KeepAlive: NSObject, CLLocationManagerDelegate {
     }
 
     private func start() {
-        guard !running else { return }
+        guard BuildFeatures.stayRunning, !running else { return }
         running = true
         manager.allowsBackgroundLocationUpdates = true
         manager.pausesLocationUpdatesAutomatically = false

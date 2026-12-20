@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Debug builds only (BERGR_INFOPLIST): "Bergr stays running" (a location session) and the Live
+	     Activity. Release uses Info.plist, without either. -->
+	<key>BergrSharedKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(BERGR_BUNDLE_ID_PREFIX).bergr.shared</string>
+	<key>BergrAppGroup</key>
+	<string>group.$(BERGR_BUNDLE_ID_PREFIX).bergr</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>bergr</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>bergr</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>Bergr uses a low-accuracy location session only to stay running in the background, so it can alert you when an agent needs you or finishes. Your location is never stored or sent anywhere.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Bergr uses a low-accuracy location session only to stay running in the background, so it can alert you when an agent needs you or finishes. Your location is never stored or sent anywhere.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>location</string>
+	</array>
+</dict>
+</plist>

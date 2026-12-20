@@ -31,7 +31,7 @@ enum Delivery {
 
     /// The Live Activity, from either source.
     static var lockScreen: Bool {
-        get { UserDefaults.standard.bool(forKey: LiveActivityKeys.push) }
+        get { BuildFeatures.liveActivity && UserDefaults.standard.bool(forKey: LiveActivityKeys.push) }
         set { UserDefaults.standard.set(newValue, forKey: LiveActivityKeys.push); apply() }
     }
 
@@ -56,7 +56,7 @@ enum Delivery {
         guard helperSupported else { return }
         // Another Bergr on this phone gets them: this one leaves the helpers, so alerts come once.
         let wanted = PushOwner.isMine
-            && helperWanted(stayRunning: UserDefaults.standard.bool(forKey: KeepAliveKey.value), notifications: notifications,
+            && helperWanted(stayRunning: BuildFeatures.stayRunning && UserDefaults.standard.bool(forKey: KeepAliveKey.value), notifications: notifications,
                             lockScreen: lockScreen)
         let push = PushRegistration.shared
         if push.enabled != wanted { push.enabled = wanted }
