@@ -106,6 +106,14 @@ struct ChatFeedProtocolTests {
 
     private let reset = #"{"t":"reset","agent":"claude","session":"s.jsonl"}"#
 
+    @Test func macAntigravityFixtureShows() async throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures/agy-mac.jsonl")
+        let lines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n").map(String.init)
+        let feed = ChatFeed()
+        _ = try await run(feed, lines: lines)
+        #expect(feed.items.count > 20, "items: \(feed.items.count) phase \(feed.phase) caughtUp \(feed.caughtUp)")
+    }
+
     @Test func needSourceIsAnsweredWithTheSource() async throws {
         let written = try await run(ChatFeed(), lines: [#"{"t":"need-source"}"#])
         #expect(written == Data("SOURCE".utf8).base64EncodedString() + "\n")
