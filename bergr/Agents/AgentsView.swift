@@ -277,6 +277,8 @@ struct AgentsView: View {
         .environment(\.defaultMinListRowHeight, 40)
         #else
         .listStyle(.plain)
+        // Helper and sub-agent rows are ~30pt; the 44pt default left a gap around them.
+        .environment(\.defaultMinListRowHeight, 0)
         #endif
         .lookBackground()
         // Rows glide to their new place when an agent's state re-sorts them; Reduce Motion fades.
@@ -425,6 +427,8 @@ struct AgentsView: View {
         SubagentRow(terminal: terminal, session: session, machine: machine,
                     connect: AnswerFlow.live(sessions: sessions, hosts: hosts, keys: keys))
             .tag("\(host.id.uuidString)|\(terminal.address)")
+            // Children sit right under the row: drop the row's own bottom inset when there are any.
+            .listRowInsets(hasChildren(terminal, session: session) ? EdgeInsets(top: 11, leading: 16, bottom: 0, trailing: 16) : nil)
             .contextMenu {
                 Button("Open", systemImage: "arrow.forward.circle") { open(host.id, terminal.address) }
                 MuteNotificationsButton(host: host.id, terminal: terminal)
@@ -440,15 +444,22 @@ struct AgentsView: View {
         let helpers = session.terminals.filter { $0.isLive && $0.parent == terminal.address && $0.address != terminal.address }
         if !helpers.isEmpty {
             HelperRows(helpers: helpers, session: session) { open(host.id, $0.address) }
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 16))
                 .listRowSeparator(.hidden, edges: .top)
                 .selectionDisabled()
         }
         // Only a followed chat knows its sub-agents; without one nothing shows (not "none").
         if let feed = session.runningFeed(address: terminal.address), !SubagentStep.visible(feed.subagents).shown.isEmpty {
             SubagentRows(session: session, address: terminal.address, feed: feed)
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 16))
                 .listRowSeparator(.hidden, edges: .top)
                 .selectionDisabled()
         }
+    }
+
+    private func hasChildren(_ terminal: Terminal, session: HostSession) -> Bool {
+        session.terminals.contains { $0.isLive && $0.parent == terminal.address && $0.address != terminal.address }
+            || (session.runningFeed(address: terminal.address).map { !SubagentStep.visible($0.subagents).shown.isEmpty } ?? false)
     }
 
     struct LinkedGroup { let name: String; let state: String?; let terminals: [Terminal] }
@@ -490,10 +501,8 @@ struct HelperRows: View {
     let open: (Terminal) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(TerminalFamilies.note(helpers.count))
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+        // No "N helpers running" header: the indented arrow rows already say it.
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(helpers) { helper in
                 Button { open(helper) } label: {
                     HStack(spacing: 8) {
@@ -507,8 +516,8 @@ struct HelperRows: View {
                                 .font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
                         }
                     }
-                    .frame(minHeight: 32)
-                    .contentShape(Rectangle())
+                    .frame(minHeight: 30)
+                    .contentShape(Rectangle().inset(by: -7))
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("helper-" + helper.address)

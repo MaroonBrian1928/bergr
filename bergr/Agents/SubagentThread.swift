@@ -78,7 +78,7 @@ struct SubagentRows: View {
     var body: some View {
         let (shown, more) = SubagentStep.visible(feed.subagents)
         if !shown.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
                 ForEach(shown) { agent in
                     Button {
                         openThread?(SubagentThreadRequest(source: SubagentThreadSource(session: session, address: address), agent: agent))
@@ -98,8 +98,8 @@ struct SubagentRows: View {
                                 }
                             }
                         }
-                        .frame(minHeight: 32)
-                        .contentShape(Rectangle())
+                        .frame(minHeight: 30)
+                        .contentShape(Rectangle().inset(by: -7))
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("subagent-" + agent.id)
