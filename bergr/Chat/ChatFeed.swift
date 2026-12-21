@@ -112,6 +112,8 @@ final class ChatFeed {
         /// Claude's auto mode blocked a tool call (`summary` is its command); `retried` once the
         /// same call ran again after an approval.
         case blocked(reason: String, summary: String, description: String, retried: Bool)
+        /// A message another agent sent this one through herdr-core's hc (display only).
+        case agentMessage(AgentMessage)
     }
 
     struct PlanStep: Equatable, Sendable {
@@ -957,7 +959,9 @@ final class ChatFeed {
             kind = .tool(name: event["name"] as? String ?? "tool", summary: event["summary"] as? String ?? "")
         } else {
             let text = event["text"] as? String ?? ""
-            if event["role"] as? String == "user" {
+            if event["role"] as? String == "user", let message = AgentMessage(event: event) {
+                kind = .agentMessage(message)
+            } else if event["role"] as? String == "user" {
                 kind = .user(text)
             } else if event["role"] as? String == "note" {
                 kind = .note(text)

@@ -84,6 +84,11 @@ struct ChatView: View {
     @State private var awayFromLatest = false
     /// Stops the chat following its own height when that height keeps flipping (see BounceGuard).
     @State private var bounce = BounceGuard()
+    /// While the chat opens (snapshot, then the helper's re-read swapped in, then summaries
+    /// growing) it holds the latest message in view until the user touches the list. Without it the
+    /// opening's height changes could trip the bounce guard (no more bottom anchor) or a re-read
+    /// reply scrolled to its own top, and the chat opened short of the end.
+    @State private var opening = OpeningPin()
     /// The connection bar, once the connection has been down a moment (see the task that sets it).
     @State private var connectionBarShown = false
     #if os(macOS)
@@ -273,6 +278,17 @@ struct ChatView: View {
         // back when the chat shows again without having been rebuilt).
         .onAppear {
             rowStore.chat = self
+            #if os(iOS)
+            // Reopening lands on the latest message: the list's rows can already be built (the
+            // row store outlives the chat), so its height never changes and neither the default
+            // anchor nor the opening pin moved it; it showed the conversation's start.
+            opening = OpeningPin()
+            scrollToLatest(animated: false)
+            Task { @MainActor in
+                await Task.yield()
+                if search == nil, !opening.touched { scrollToLatest(animated: false) }
+            }
+            #endif
             if agent == .codex, let session, let address = terminal?.address {
                 let pending = session.takeCodexReplies(address: address, conversation: feed.conversationID)
                 outbox.restorePending(pending, items: feed.items)
@@ -528,7 +544,7 @@ struct ChatView: View {
         // to its end and its words then filled in from its top, off screen. Show its start
         // instead, where the words appear, and read down from there.
         .onChange(of: feed.revealStart.max(by: { $0.value < $1.value })?.key) { _, id in
-            guard let id, !awayFromLatest, search == nil, let at = feed.items.lastIndex(where: { $0.id == id }),
+            guard let id, !awayFromLatest, search == nil, !opening.holds(settled: feed.settled), let at = feed.items.lastIndex(where: { $0.id == id }),
                   case .assistant(_, let blocks) = feed.items[at].kind,
                   MarkdownBlock.totalWords(blocks) > Self.longReplyWords else { return }
             var quiet = Transaction()
@@ -558,11 +574,15 @@ struct ChatView: View {
         }
         .onScrollPhaseChange { _, phase in
             if scroll.scrolling != phase.isScrolling { scroll.scrolling = phase.isScrolling }
-            if phase == .interacting, bounce.tripped { bounce.reset() }
+            if phase == .interacting { opening.touched = true; if bounce.tripped { bounce.reset() } }
         }
         .defaultScrollAnchor(.bottom)
         .defaultScrollAnchor(bounce.tripped ? nil : .bottom, for: .sizeChanges)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
+            if search == nil, opening.holds(settled: feed.settled) {
+                scrollToLatest(animated: false)
+                return
+            }
             if bounce.record(height: height, at: Date.now.timeIntervalSinceReferenceDate,
                              userScrolling: scroll.scrolling) {
                 let r = bounce.range.map { "\(Int($0.lowerBound))↔\(Int($0.upperBound)) pt" } ?? "?"
@@ -594,6 +614,20 @@ struct ChatView: View {
         if away != awayFromLatest {
             if away { seenMessages = messageCount }
             withAnimation(motion) { awayFromLatest = away }
+        }
+    }
+
+    /// See `opening`: true from opening until the user touches the list, or a few seconds after
+    /// the conversation was caught up.
+    struct OpeningPin {
+        var touched = false
+        var settledAt: Date?
+        mutating func holds(settled: Bool) -> Bool {
+            guard !touched else { return false }
+            guard settled else { return true }
+            let at = settledAt ?? .now
+            if settledAt == nil { settledAt = at }
+            return Date.now.timeIntervalSince(at) < 3
         }
     }
 
@@ -1059,6 +1093,16 @@ struct ChatView: View {
     }
 
     @ViewBuilder private var composerExtras: some View {
+        if let session, let address = terminal?.address {
+            let entries = session.host.isDemo && UserDefaults.standard.bool(forKey: "bergr.demoAgentMessages")
+                ? DemoChat.blockedChildren : BlockedChildBar.entries(in: session.terminals, parent: address)
+            if !entries.isEmpty {
+                BlockedChildBar(entries: entries, live: session.state == .connected, open: { child in
+                    NotificationCenter.default.post(name: RestartCommand.openTerminal, object: nil,
+                                                    userInfo: ["host": session.host.id, "address": child])
+                }, palette: palette)
+            }
+        }
         CommandSuggestions(commands: feed.commands, draft: $draft, palette: palette)
             .padding(.horizontal, 12)
         CompactChip(draft: $draft, palette: palette, fraction: feed.usage?.fraction, state: state, agent: agent)
@@ -1490,6 +1534,8 @@ struct ChatView: View {
                     return ([title] + options).joined(separator: " ").localizedStandardContains(search) ? row : nil
                 case .blocked(let reason, let summary, let description, _):
                     return [reason, summary, description].joined(separator: " ").localizedStandardContains(search) ? row : nil
+                case .agentMessage(let m):
+                    return m.text.localizedStandardContains(search) ? row : nil
                 case .tool, .image, .imageLoading, .imageOnDemand:
                     return nil
                 }
@@ -1734,6 +1780,13 @@ struct ChatView: View {
                     .transition(arrival)
             case .note(let text):
                 NoteRow(text: text, palette: palette)
+            case .agentMessage(let message):
+                AgentMessageRow(message: message, palette: palette) {
+                    guard let session, session.state == .connected, let own = terminal?.address,
+                          let address = AgentMessage.resolve(message.from, ownAddress: own, in: session.terminals)
+                    else { return nil }
+                    return (session.host.id, address)
+                }
             case .question(let title, let options):
                 if let info = key.info {
                     QuestionCard(title: title, options: options, details: info.details, header: info.header,

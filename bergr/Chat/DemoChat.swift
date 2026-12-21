@@ -88,12 +88,34 @@ enum DemoChat {
 
     // MARK: Conversations
 
+    /// Blocked helpers pinned above the composer in the agent-message demo (UI tests only).
+    static let blockedChildren: [BlockedChildBar.Entry] = [
+        .init(address: "t9", title: "reviewer", reason: BlockedChildBar.reason("permission")),
+        .init(address: "t10", title: "docs", reason: BlockedChildBar.reason(nil)),
+    ]
+
     static func conversation(address: String, agent: ChatAgent) -> Conversation {
         switch address {
         case DemoBeat.websiteAgent: website
         case DemoBeat.totalsAgent: totals
         case DemoBeat.upgradeAgent: upgrade
         case DemoBeat.cacheAgent: cache
+        case DemoBeat.flakyTestAgent where UserDefaults.standard.bool(forKey: "bergr.demoAgentMessages"):
+            // (UI tests only, -bergr.demoAgentMessages YES) A helper the first agent started: its task and a note about its own child arrive
+            // through hc, as agent-to-agent rows.
+            Conversation(backlog: [
+                ["t": "msg", "id": idPrefix + "h-task", "role": "user", "hc": ["kind": "task", "from": "t1", "name": "lead"],
+                 "text": "Check the widget tests and fix what fails.\nKeep the changes small.\nSend me a summary when done.\nList anything you skipped.",
+                 "at": at(12)],
+                Self.agent("h-a1", 12, "On it. Starting a reviewer for the fix."),
+                ["t": "msg", "id": idPrefix + "h-r1", "role": "user", "hc": ["kind": "report", "from": "t7", "name": "review"],
+                 "text": "Looked at the fix. Two notes in the diff.", "at": at(9)],
+                ["t": "msg", "id": idPrefix + "h-n1", "role": "user", "text": "t9 reviewer is blocked (permission).",
+                 "hc": ["kind": "note", "from": "t9", "name": "reviewer", "state": "blocked", "detail": "permission"], "at": at(8)],
+                ["t": "msg", "id": idPrefix + "h-n2", "role": "user", "text": "t8 exited (exit 0).",
+                 "hc": ["kind": "note", "from": "t8", "state": "exited", "detail": "exit 0", "last": "12 passed, 0 failed"], "at": at(5)],
+                Self.agent("h-a2", 5, "The tests pass. Waiting on the reviewer."),
+            ], usage: usage(model: "Demo", used: 0, limit: 100_000, plan: .claude), commands: claudeCommands)
         case DemoBeat.flakyTestAgent: flakyTest
         default:
             Conversation(backlog: [Self.agent("welcome-" + address, 0, "Simulated \(agent.displayName) chat. Send a message to try a reply. No commands will run.")],

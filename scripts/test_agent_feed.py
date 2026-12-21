@@ -1407,5 +1407,54 @@ class RunningVersion(Base):
         ev = list(ns["claude_version_event"]())[0]
         self.assertEqual((ev["running"], ev["installed"]), ("2.1.337", None))
 
+TASK = '<hc from="t1p" reach="hc send t1p when done or stuck">Check the widget tests.\nReport back.</hc>'
+NOTE_EXIT = "<hc>t1v exited (exit 0). Last lines: all good\nok Read: hc read t1v</hc>"
+NOTE_BLOCK = "<hc>t22 helper-job is blocked (permission). See: hc read t22</hc>"
+
+
+class HcMessages(Base):
+    def claude(self, text, kind="user"):
+        ns = load("claude", self.home)
+        return [e for e in ns["Claude"]().parse({"type": kind, "uuid": "u1", "message": {"content": text}})
+                if e.get("hc")]
+
+    def test_claude_task(self):
+        self.assertEqual(self.claude(TASK), [{"t": "msg", "id": "u1.0", "role": "user",
+                                              "text": "Check the widget tests.\nReport back.",
+                                              "hc": {"kind": "task", "from": "t1p", "name": ""}}])
+
+    def test_claude_report_with_name(self):
+        hc = self.claude('<hc from="t7 review">All done.</hc>')[0]["hc"]
+        self.assertEqual((hc["kind"], hc["from"], hc["name"]), ("report", "t7", "review"))
+
+    def test_claude_notes(self):
+        hc = self.claude(NOTE_EXIT)[0]["hc"]
+        self.assertEqual((hc["kind"], hc["from"], hc["state"], hc["detail"], hc["last"]),
+                         ("note", "t1v", "exited", "exit 0", "all good\nok"))
+        hc = self.claude(NOTE_BLOCK)[0]["hc"]
+        self.assertEqual((hc["from"], hc["name"], hc["state"], hc["detail"]), ("t22", "helper-job", "blocked", "permission"))
+
+    def test_unsure_is_plain_message(self):
+        self.assertEqual(self.claude("<hc>something else happened</hc>")[0]["hc"], {"kind": "message"})
+
+    def test_malformed_or_not_user_stays(self):
+        for text in ['<hc from="t1p">unfinished', 'see <hc>x</hc>', '<hc>a</hc> and <hc>b</hc>',
+                     '<hc>```\ncode\n```</hc>']:
+            self.assertFalse(self.claude(text), text)
+        self.assertFalse(self.claude(TASK, kind="assistant"))
+
+    def test_codex_task(self):
+        ns = load("codex", self.home)
+        evs = list(ns["Codex"]().parse({"type": "response_item", "payload": {
+            "type": "message", "role": "user", "id": "m1", "content": [{"type": "input_text", "text": TASK}]}}))
+        self.assertEqual([(e["t"], e["hc"]["kind"], e["hc"]["from"]) for e in evs], [("msg", "task", "t1p")])
+
+    def test_agy_note(self):
+        ns = load("agy", self.home)
+        evs = list(ns["Antigravity"].parse_json(None, 3, {"type": "USER_INPUT",
+                                                           "content": "<USER_REQUEST>\n" + NOTE_BLOCK + "\n</USER_REQUEST>"}))
+        self.assertEqual([(e["id"], e["hc"]["state"]) for e in evs], [("s3", "blocked")])
+
+
 if __name__ == "__main__":
     unittest.main()
