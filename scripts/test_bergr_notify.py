@@ -81,6 +81,12 @@ class Base(unittest.TestCase):
         return res.returncode == 0
 
 
+class NonStringAppTests(unittest.TestCase):
+    def test_non_string_status_app_is_not_a_quiet_child(self):
+        child = {"address": "c", "parent": "p", "status": {"app": 5}}
+        self.assertFalse(notify.reports_to_parent(child, {"p": {"state": "live"}}))
+
+
 class Alerts(Base):
     def test_first_line_no_alert(self):
         state, alerts = notify.alerts_for(None, line(term(state="blocked", turn=5)))
@@ -1631,6 +1637,38 @@ class LogPrivacyTests(unittest.TestCase):
         bad = [l.strip() for l in lines if re.search(r"\{(command|detail)\b", l)
                and "ignored" not in l and "refused" not in l]  # those details are refusal reasons
         self.assertEqual(bad, [])
+
+CHILD_CASES = json.load(open(os.path.join(HERE, "..", "bergrTests", "notify-child-cases.json"), encoding="utf-8"))["cases"]
+
+
+class ChildAlerts(Base):
+    """Same cases as AgentNotifierTests.childCases (bergrTests/notify-child-cases.json)."""
+
+    def run_case(self, c, command=None):
+        parent = {"address": "t0", "state": "live" if c["parent_live"] else "exited", "status": None, "turn": 1}
+        def child(state, turn):
+            t = term(state=state, turn=turn, app=c["app"])
+            if c["parent"]:
+                t["parent"] = c["parent"]
+            return t
+        with mock.patch.object(notify, "blocked_command", return_value=command), \
+             mock.patch.object(notify, "turn_stat", return_value=None):
+            state, _ = notify.alerts_for(None, line(parent, child("working", 5)))
+            _, alerts = notify.alerts_for(state, line(parent, child(c["state"], 6)))
+        return alerts
+
+    def test_cases(self):
+        for c in CHILD_CASES:
+            with self.subTest(c["name"]):
+                self.assertEqual(bool(self.run_case(c)), c["alert"])
+
+    def test_auto_mode_blocked_command_still_alerts(self):
+        c = CHILD_CASES[0]
+        self.assertFalse(c["alert"])
+        alerts = self.run_case(c, command="rm -rf build")
+        self.assertEqual(len(alerts), 1)
+        self.assertIn("auto mode blocked", alerts[0]["title"])
+
 
 if __name__ == "__main__":
     unittest.main()

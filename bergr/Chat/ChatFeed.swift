@@ -25,12 +25,31 @@ enum ChatAgent: String, Sendable {
     }
 
     static func detect(name: String, argv: [String]) -> ChatAgent? {
-        match([name] + argv.prefix(3).map { ($0 as NSString).lastPathComponent })
+        match([name] + program(argv).prefix(3).map { ($0 as NSString).lastPathComponent })
+    }
+
+    /// The command a terminal runs: its argv, or the words of the line a shell wrapper runs
+    /// (`sh -c "codex …"`, `cmd /c claude …`, as hc templates start agents), without a leading
+    /// `exec`, `env` or VAR=value.
+    static func program(_ argv: [String]) -> [String] {
+        guard let first = argv.first else { return argv }
+        let shell = ((first as NSString).lastPathComponent).lowercased().replacingOccurrences(of: ".exe", with: "")
+        guard ["sh", "bash", "zsh", "dash", "ksh", "fish", "cmd", "%comspec%"].contains(shell),
+              let flag = argv.firstIndex(where: { ["-c", "/c", "-lc", "/C"].contains($0) }),
+              flag + 1 < argv.count else { return argv }
+        var words = argv[flag + 1].split(whereSeparator: { $0 == " " || $0 == "\t" })
+            .map { String($0).trimmingCharacters(in: CharacterSet(charactersIn: "'\"")) }
+        while let w = words.first, w == "exec" || w == "env" || w == "-u" || (w.contains("=") && !w.hasPrefix("-")) {
+            words.removeFirst()
+            if w == "-u", !words.isEmpty { words.removeFirst() }
+        }
+        return words.isEmpty ? argv : words
     }
 
     /// The session ID in the agent's launch command (a resumed conversation), if any:
     /// `claude --resume <id>`, `-r <id>`, `--session-id <id>`, `codex resume <id>`, `agy --conversation <id>`.
     static func sessionHint(argv: [String]) -> String? {
+        let argv = program(argv)
         let names = argv.prefix(3).map { ($0 as NSString).lastPathComponent.lowercased() }
         func valid(_ v: String) -> String? {
             !v.isEmpty && !v.hasPrefix("-") && v.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }) ? v : nil
@@ -331,7 +350,9 @@ final class ChatFeed {
         .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
 
     /// Follows the conversation until cancelled, reconnecting when the line drops.
-    func run(session: HostSession, agent: ChatAgent, pid: Int32, cwd: String, sessionHint: String? = nil) async {
+    /// `subagent`: follow that sub-agent's own thread (read-only) instead of the conversation.
+    func run(session: HostSession, agent: ChatAgent, pid: Int32, cwd: String, sessionHint: String? = nil,
+             subagent: String? = nil) async {
         guard let script = Self.script, ChatHelperLaunch.stage2Source != nil else {
             phase = .failed("The chat helper is missing from the app.")
             return
@@ -341,8 +362,9 @@ final class ChatFeed {
             // On a reconnect, name the conversation already shown: the helper then finds it at
             // once instead of searching (Codex retries for ~0.5 s when its file isn't open).
             return try ChatHelperLaunch.make(script: script, agent: agent.rawValue, pid: pid,
-                    cwd: cwd, sessionHint: conversationID ?? sessionHint, windows: session.isWindowsHost,
-                    expensive: isExpensive(), cursor: phase == .live && caughtUp ? cursor : nil)
+                    cwd: cwd, sessionHint: subagent == nil ? conversationID ?? sessionHint : sessionHint,
+                    windows: session.isWindowsHost,
+                    expensive: isExpensive(), cursor: phase == .live && caughtUp ? cursor : nil, subagent: subagent)
         }, open: { try await session.openExec($0) }, traceLabel: "\(session.host.name) \(agent.rawValue)")
     }
 
@@ -839,7 +861,8 @@ final class ChatFeed {
         // An update may carry only what changed (a background shell's output): the rest stays.
         var state = (event["state"] as? String).flatMap(SubagentInfo.State.init(rawValue:)) ?? old?.state ?? .running
         // Older cached Claude transcripts can replay a shell launch after its end.
-        var started = date("started") ?? old?.started
+        // A sub-agent's own events carry no start time: the first sighting stands in, for its elapsed time.
+        var started = date("started") ?? old?.started ?? ((event["kind"] as? String ?? old?.kind) == "shell" ? nil : Date())
         if let old, old.isShell, old.state == .done || old.state == .failed, state == .running {
             state = old.state
             started = old.started

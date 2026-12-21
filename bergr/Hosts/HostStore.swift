@@ -52,7 +52,7 @@ struct Host: Identifiable, Codable, Hashable {
 
     var subtitle: String {
         if isLocal { return "Runs here · no SSH needed" }
-        if isDemo { return "Built in · try Bergr without a server" }
+        if isDemo { return "Demo machine" }
         return "\(target.username)@\(target.host)" + (target.port == 22 ? "" : ":\(target.port)")
     }
 

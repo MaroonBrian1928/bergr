@@ -23,8 +23,13 @@ struct LocalPreviewSheet: View {
                     case .connecting:
                         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                     case .failed(let message):
-                        ContentUnavailableView("Couldn't open the page", systemImage: "exclamationmark.triangle",
-                                               description: Text(message))
+                        ContentUnavailableView {
+                            Label("Couldn't open the page", systemImage: "exclamationmark.triangle")
+                        } description: {
+                            Text(message)
+                        } actions: {
+                            Button("Try Again") { Task { await page.retry() } }
+                        }
                     case .showing:
                         WebViewHost(webView: page.webView)
                     }
@@ -38,7 +43,7 @@ struct LocalPreviewSheet: View {
                     ToolbarItemGroup(placement: .automatic) {
                         Button("Back", systemImage: "chevron.backward") { page.webView.goBack() }
                             .disabled(!page.canGoBack)
-                        Button("Reload", systemImage: "arrow.clockwise") { page.reload() }
+                        Button("Reload", systemImage: "arrow.clockwise") { Task { await page.retry() } }
                         #if os(macOS)
                         if page.isLocal {
                             // Only this Mac's own localhost is the agent's: a browser can't reach a tunnel's page.
@@ -79,11 +84,14 @@ final class LocalPreviewPage: NSObject, WKNavigationDelegate {
     @ObservationIgnored private var address: LocalWebAddress?
     @ObservationIgnored private var localPort = 0
     @ObservationIgnored private var machine = ""
+    @ObservationIgnored private weak var session: HostSession?
     @ObservationIgnored private var closed = false
 
     func open(_ address: LocalWebAddress, session: HostSession?, machine: String) async {
         self.address = address
         self.machine = machine
+        self.session = session
+        phase = .connecting
         webView.navigationDelegate = self
         do {
             guard let session else { throw SessionError.connectionLost }
@@ -96,6 +104,18 @@ final class LocalPreviewPage: NSObject, WKNavigationDelegate {
             webView.load(URLRequest(url: address.forwarded(to: localPort)))
         } catch {
             phase = .failed(error.localizedDescription)
+        }
+    }
+
+    /// The tunnel never opened: Reload would have nothing to load, so open it again.
+    var needsReconnect: Bool { address != nil && localPort == 0 }
+
+    /// Reload the page, or reconnect first when the port forward failed.
+    func retry() async {
+        if needsReconnect, let address {
+            await open(address, session: session, machine: machine)
+        } else {
+            reload()
         }
     }
 

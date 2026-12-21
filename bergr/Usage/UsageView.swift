@@ -40,6 +40,9 @@ struct UsageScreen: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
+                    // A segmented control on its own: no row capsule around it.
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                 }
             }
             ForEach(accounts) { account in
@@ -118,12 +121,12 @@ struct UsageScreen: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
             if let key {
-                if let forecast = UsageHistory.shared.forecast(key: key, window: window).sentence() {
+                // One query for the chart and the forecast (the range always covers the forecast's hour).
+                let entries = UsageHistory.shared.entries(key: key, since: Date.now.addingTimeInterval(-max(range.seconds, UsageForecast.lookback)))
+                if let forecast = UsageHistory.forecast(entries: entries, window: window).sentence() {
                     Text(forecast).font(.footnote).foregroundStyle(.secondary)
                 }
-                UsageHistoryChart(
-                    entries: UsageHistory.shared.entries(key: key, since: Date.now.addingTimeInterval(-range.seconds)),
-                    range: range.seconds)
+                UsageHistoryChart(entries: entries, range: range.seconds)
             }
         }
         .padding(.vertical, 4)

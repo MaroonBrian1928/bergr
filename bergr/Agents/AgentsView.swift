@@ -87,6 +87,7 @@ struct AgentsView: View {
     @State private var searchModel = TranscriptSearchModel()
     @State private var digest = AwayDigestModel()
     @State private var showingMigration = false
+    @State private var readingThread: SubagentThreadRequest?
     @AppStorage("bergr.directBanner.dismissed") private var dismissedBanner = ""
     @AppStorage(LinkedMachines.showKey) private var showLinked = true
     @AppStorage(LinkedMachines.hiddenKey) private var hiddenLinked = ""
@@ -143,10 +144,16 @@ struct AgentsView: View {
             .lookRows()
         }
         .onAppear { shown = true }
+        #if DEBUG
+        .modifier(CoreSheetPreview())
+        #endif
         .onDisappear { shown = false }
         .sheet(isPresented: $showingMigration) {
             DirectMigrationSheet(store: hosts, sessions: sessions, keys: keys)
         }
+        // Held here, not in the sub-agent's row: that row goes when the sub-agent finishes.
+        .environment(\.openSubagentThread) { readingThread = $0 }
+        .sheet(item: $readingThread) { SubagentThreadSheet(source: $0.source, agent: $0.agent) }
         .searchable(text: $searchText, prompt: "Search conversations")
         .onSubmit(of: .search) {
             searchModel.search(searchText, machines: hosts.hosts.map { ($0, sessions.session(for: $0)) })
@@ -432,7 +439,13 @@ struct AgentsView: View {
             }
         let helpers = session.terminals.filter { $0.isLive && $0.parent == terminal.address && $0.address != terminal.address }
         if !helpers.isEmpty {
-            HelperRows(helpers: helpers) { open(host.id, $0.address) }
+            HelperRows(helpers: helpers, session: session) { open(host.id, $0.address) }
+                .listRowSeparator(.hidden, edges: .top)
+                .selectionDisabled()
+        }
+        // Only a followed chat knows its sub-agents; without one nothing shows (not "none").
+        if let feed = session.runningFeed(address: terminal.address), !SubagentStep.visible(feed.subagents).shown.isEmpty {
+            SubagentRows(session: session, address: terminal.address, feed: feed)
                 .listRowSeparator(.hidden, edges: .top)
                 .selectionDisabled()
         }
@@ -473,6 +486,7 @@ struct AgentsView: View {
 /// The live terminals an agent started, indented under its row: name, status, elapsed.
 struct HelperRows: View {
     let helpers: [Terminal]
+    var session: HostSession? = nil
     let open: (Terminal) -> Void
 
     var body: some View {
@@ -484,6 +498,7 @@ struct HelperRows: View {
                 Button { open(helper) } label: {
                     HStack(spacing: 8) {
                         Image(systemName: "arrow.turn.down.right").font(.caption).foregroundStyle(.tertiary)
+                        if ChatAgent.detect(helper) != nil { AgentLogo(kind: AgentKind.of(helper), size: 16) }
                         Text(AgentsOrdering.title(helper)).font(.subheadline).lineLimit(1)
                         Spacer(minLength: 4)
                         Text(HelperRows.status(helper)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -497,6 +512,7 @@ struct HelperRows: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("helper-" + helper.address)
+                .modifier(HelperMessageMenu(session: session, helper: helper))
             }
         }
         .padding(.leading, 28)
@@ -897,18 +913,23 @@ extension AgentsView {
     }
 }
 
-/// herdr-core updates for the connected machines, one banner each (hidden when current or dismissed).
+/// herdr-core updates for the connected machines: one banner each, or one "Update All" row when
+/// two or more need it (hidden when current or dismissed).
 private struct CoreUpdateSection: View {
     let sessions: SessionStore
     let hosts: [Host]
     private let updates = CoreUpdates.shared
+    @AppStorage("coreUpdate.dismissed") private var dismissed = ""
 
     var body: some View {
         let hidden = SameMachine.duplicates(hosts.map { ($0, sessions.existing($0.id)?.coreName) })
         let outdated = hosts.filter { !hidden.keys.contains($0.id) }.compactMap { sessions.existing($0.id) }
             .filter { CoreUpdates.newer(than: $0.coreVersion, latest: updates.latest) != nil }
+        let pending = CoreUpdateBatch.pending(outdated, latest: updates.latest, dismissed: dismissed)
         Group {
-            if !outdated.isEmpty {
+            if pending.count >= 2 {
+                Section { CoreUpdateAllRow(sessions: pending) }
+            } else if !outdated.isEmpty {
                 Section {
                     ForEach(outdated, id: \.host.id) { session in
                         CoreUpdateBanner(session: session, inList: true)

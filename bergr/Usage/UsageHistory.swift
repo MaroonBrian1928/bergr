@@ -36,10 +36,19 @@ enum UsageForecast: Equatable {
         return date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
     }
 
+    /// To the nearest quarter hour.
+    static func roundedToQuarter(_ date: Date) -> Date {
+        Date(timeIntervalSince1970: (date.timeIntervalSince1970 / 900).rounded() * 900)
+    }
+
     /// The line the Usage screen shows.
     func sentence(now: Date = .now) -> String? {
         switch self {
-        case .hitsLimit(let date): "At this rate you'll hit the limit at \(Self.clock(date, now: now))"
+        // An estimate, not a promise: within the hour as a duration, later as a rounded time.
+        case .hitsLimit(let date):
+            date.timeIntervalSince(now) < 3600
+                ? "Estimated limit in about \(max(1, Int((date.timeIntervalSince(now) / 60).rounded()))) min"
+                : "Estimated limit · around \(Self.clock(Self.roundedToQuarter(date), now: now))"
         case .resetsFirst(let date): "Resets at \(Self.clock(date, now: now))"
         case .none: nil
         }
@@ -141,7 +150,13 @@ final class UsageHistory {
 
     /// The forecast for the window's current run (same reset time), counting the live reading.
     func forecast(key: String, window: ChatFeed.Usage.Window, now: Date = .now) -> UsageForecast {
-        var points = entries(key: key, since: now.addingTimeInterval(-UsageForecast.lookback))
+        Self.forecast(entries: entries(key: key, since: now.addingTimeInterval(-UsageForecast.lookback)), window: window, now: now)
+    }
+
+    /// The same from entries already fetched (sorted, for one key), so a meter queries once.
+    static func forecast(entries: [Entry], window: ChatFeed.Usage.Window, now: Date = .now) -> UsageForecast {
+        var points = entries
+            .filter { now.timeIntervalSince($0.time) <= UsageForecast.lookback }
             .filter { $0.resetsAt == window.resetsAt }
             .map { (date: $0.time, percent: $0.percent) }
         if points.last.map({ $0.date < now }) ?? true { points.append((now, window.percent)) }

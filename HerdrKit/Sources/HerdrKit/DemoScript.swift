@@ -114,10 +114,23 @@ enum DemoScript {
                 address: "t5", argv: ["zsh"], cwd: shopAPI,
                 foreground: .init(pid: 30_100, name: "zsh", argv: ["zsh"], cwd: shopAPI),
                 createdMs: ago(minutes: 64)),
+        ] + idleAgentHelper + [
             DemoTerminal(
                 address: "t7", name: "nightly-backup", argv: ["./backup.sh"], cwd: shopAPI, state: "finished",
                 createdMs: ago(minutes: 300), exitCode: 0, reason: "exited"),
         ]
+    }
+
+    /// (UI tests only, `-bergr.demoAgentHelper YES`) An idle Codex helper under t1, so the
+    /// "Message helper" sheet can show its ready state.
+    private static var idleAgentHelper: [DemoTerminal] {
+        guard UserDefaults.standard.bool(forKey: "bergr.demoAgentHelper") else { return [] }
+        return [DemoTerminal(
+            address: "t6", name: "reviewer", argv: ["codex"], cwd: website, title: "codex",
+            status: .init(state: "idle", app: "codex", title: "Review the toggle", msg: "Two notes sent"),
+            labels: [Terminal.taskLabel: "review"],
+            foreground: .init(pid: 31_402, name: "codex", argv: ["codex"], cwd: website),
+            createdMs: ago(minutes: 20), parent: "t1", turn: 1, statusMs: ago(minutes: 3))]
     }
 
     private static var buildboxTerminals: [DemoTerminal] {
@@ -181,8 +194,12 @@ enum DemoScript {
         {"templates":[\
         {"name":"claude","description":"Simulated chat","command":"claude"},\
         {"name":"codex","description":"Simulated chat","command":"codex"},\
-        {"name":"antigravity","description":"Simulated chat","command":"agy"}]}
+        {"name":"antigravity","description":"Simulated chat","command":"agy"},\
+        {"name":"worker","description":"Makes the change it's given, never commits","command":"codex --full-auto"},\
+        {"name":"reviewer","description":"Reviews changes, read-only","command":"codex --sandbox read-only"}]}
         """
+
+    static let templateNames: Set<String> = ["claude", "codex", "antigravity", "worker", "reviewer"]
 
     /// Status changes over the first minute, so the list visibly lives: one agent is at work, and
     /// finishes.

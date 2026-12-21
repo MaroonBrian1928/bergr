@@ -858,7 +858,8 @@ class CodexSubagents(Base):
         tracks = c.subagents(self.main)
         self.assertEqual([t.id for t in tracks], ["child"])  # the guardian never surfaces
         ev = tracks[0].event()
-        self.assertEqual(ev, {"t": "subagent", "id": "child", "parent": "fc_spawn", "name": "Hubble",
+        self.assertEqual(ev["started"], 1767322810)  # the thread's start, for elapsed time
+        self.assertEqual({k: v for k, v in ev.items() if k != "started"}, {"t": "subagent", "id": "child", "parent": "fc_spawn", "name": "Hubble",
                               "kind": "codex", "state": "running", "steps": 1, "summary": "Checked it"})
         self.assertIsNone(tracks[0].event())  # unchanged: nothing to send
 
@@ -871,6 +872,108 @@ class CodexSubagents(Base):
                                                            "output": "{\"status\": {\"child\": \"done\"}}"}}))
         tr = c.subagents(self.main)[0]
         self.assertEqual(tr.event()["state"], "done")
+
+
+class SubagentThread(Base):
+    """The "sub" mode: one sub-agent's own conversation, read through the same parser."""
+
+    def setUp(self):
+        super().setUp()
+        self.proj = os.path.join(self.home, ".claude", "projects", "-work")
+        self.main = os.path.join(self.proj, "sess.jsonl")
+        write_jsonl(self.main, [{"type": "user", "uuid": "m1", "message": {"content": "parent task"}}])
+        self.sub = os.path.join(self.proj, "sess", "subagents", "agent-a1b2.jsonl")
+        write_jsonl(self.sub, [
+            {"type": "user", "uuid": "s1", "isSidechain": True, "agentId": "a1b2",
+             "message": {"role": "user", "content": "Find the config loader"}},
+            {"type": "assistant", "uuid": "s2", "isSidechain": True, "agentId": "a1b2",
+             "message": {"content": [{"type": "text", "text": "Looking now."},
+                                     {"type": "tool_use", "id": "tu1", "name": "Grep", "input": {"pattern": "load"}}]}}])
+
+    def source(self, sub):
+        ns = load("claude", self.home, hint="sess")
+        ns["SUB"] = sub
+        return ns, ns["SubSource"](ns["Claude"]())
+
+    def test_finds_the_sessions_subagent_file(self):
+        _, src = self.source("a1b2")
+        self.assertEqual(src.locate(), self.sub)
+
+    def test_sidechain_records_become_chat_events(self):
+        _, src = self.source("a1b2")
+        evs = [ev for l in open(self.sub) for ev in src.parse(json.loads(l))]
+        self.assertEqual([(e["t"], e.get("role")) for e in evs], [("msg", "user"), ("msg", "assistant"), ("tool", None)])
+        self.assertEqual(evs[0]["text"], "Find the config loader")
+
+    def test_parent_still_skips_sidechain(self):
+        ns = load("claude", self.home, hint="sess")
+        evs = list(ns["Claude"]().parse(json.loads(open(self.sub).readline())))
+        self.assertEqual(evs, [])
+
+    def test_bad_or_unknown_ids_read_nothing(self):
+        for sub in ("", "x", "../sess", "a1b2/../../x"):
+            _, src = self.source(sub)
+            self.assertIsNone(src.locate(), sub)
+
+    def test_invalid_id_from_argv_is_emptied(self):
+        os.environ["HOME"] = self.home
+        old = sys.argv
+        sys.argv = ["agent-feed", "claude", "0", "/work", "sess", "0", "-", "0", "sub", "../etc"]
+        ns = {"__name__": "agent_feed_test"}
+        try:
+            exec(compile(SOURCE, SCRIPT, "exec"), ns)
+        finally:
+            sys.argv = old
+        self.assertEqual(ns["SUB"], "")
+
+    def test_symlink_out_of_the_folder_is_refused(self):
+        outside = os.path.join(self.home, "secret.jsonl")
+        write_jsonl(outside, [])
+        os.symlink(outside, os.path.join(self.proj, "sess", "subagents", "agent-ln.jsonl"))
+        _, src = self.source("ln")
+        self.assertIsNone(src.locate())
+
+    def test_symlinked_subagents_folder_is_refused(self):
+        folder = os.path.join(self.proj, "sess", "subagents")
+        moved = os.path.join(self.home, "elsewhere")
+        os.rename(folder, moved)
+        os.symlink(moved, folder)
+        _, src = self.source("a1b2")
+        self.assertIsNone(src.locate())
+
+    def test_file_swapped_for_symlink_is_not_read(self):
+        ns, src = self.source("a1b2")
+        path = src.locate()
+        tail = ns["Tail"](path, src.root)
+        self.assertEqual(len(tail.lines()), 2)
+        outside = os.path.join(self.home, "secret.jsonl")
+        write_jsonl(outside, [{"type": "user"}] * 5)
+        os.remove(path)
+        os.symlink(outside, path)
+        self.assertEqual(tail.lines(), [])
+        with self.assertRaises(OSError):
+            tail.start_backlog(10)
+
+    def test_codex_style_root_refuses_symlinked_rollout(self):
+        ns = load("codex", self.home)
+        root = os.path.join(self.home, ".codex", "sessions")
+        real = os.path.join(root, "2026", "01", "01", "rollout-a.jsonl")
+        write_jsonl(real, [{"x": 1}])
+        self.assertTrue(ns["contained"](real, root))
+        outside = os.path.join(self.home, "secret.jsonl")
+        write_jsonl(outside, [{"x": 2}])
+        link = os.path.join(root, "2026", "01", "01", "rollout-b.jsonl")
+        os.symlink(outside, link)
+        self.assertFalse(ns["contained"](link, root))
+        self.assertEqual(ns["Tail"](link, root).lines(), [])
+
+    def test_hc_sender_of_only_spaces_is_not_an_envelope(self):
+        ns = load("claude", self.home)
+        self.assertIsNone(ns["hc_message"]("e1", '<hc from="   ">hello</hc>'))
+
+    def test_has_no_subagents_of_its_own(self):
+        _, src = self.source("a1b2")
+        self.assertFalse(hasattr(src, "subagents"))
 
 
 class ClaudeSubagents(Base):
@@ -903,7 +1006,8 @@ class ClaudeSubagents(Base):
         self.child("a1", "toolu_1", self.ROWS)
         c = load("claude", self.home)["Claude"]()
         ev = c.subagents(self.main)[0].event()
-        self.assertEqual(ev, {"t": "subagent", "id": "a1", "parent": "toolu_1", "name": "Find things",
+        self.assertAlmostEqual(ev["started"], time.time(), delta=60)  # its meta file's time
+        self.assertEqual({k: v for k, v in ev.items() if k != "started"}, {"t": "subagent", "id": "a1", "parent": "toolu_1", "name": "Find things",
                               "kind": "Explore", "state": "running", "steps": 1, "summary": "Second line"})
 
     def test_sync_done_with_parent_result(self):

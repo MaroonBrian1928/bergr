@@ -20,11 +20,17 @@ struct AgentRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     /// At the largest text sizes a title wraps instead of being cut to a few letters.
     private var lines: Int { typeSize.isAccessibilitySize ? 3 : 1 }
+    /// A question that needs answering (or an error) gets room to be read whole.
+    static func titleLines(_ state: AgentState?, accessibilitySize: Bool) -> Int? {
+        if accessibilitySize { return state == .needsYou || state == .error ? nil : 3 }
+        return state == .needsYou || state == .error ? 2 : 1
+    }
 
     private var kind: AgentKind { AgentKind.of(terminal) }
     private var state: AgentState? { terminal.agentState }
-    /// Plain shells and finished terminals step back; every agent, idle ones too, reads at full strength.
-    private var dimmed: Bool { !terminal.isLive || state == nil }
+    /// Only ended terminals step back: a live shell reads at full strength, not as if disabled.
+    private var dimmed: Bool { Self.dims(terminal) }
+    static func dims(_ terminal: Terminal) -> Bool { !terminal.isLive }
 
     var body: some View {
         #if os(macOS)
@@ -36,7 +42,7 @@ struct AgentRow: View {
                 // What needs you reads first: weight, not color, carries the urgency.
                 Text(AgentsOrdering.title(terminal))
                     .fontWeight(state == .needsYou ? .semibold : .regular)
-                    .lineLimit(lines)
+                    .lineLimit(Self.titleLines(state, accessibilitySize: typeSize.isAccessibilitySize))
                 if machine != nil || AgentsOrdering.info(terminal) != nil {
                     HStack(spacing: 6) {
                         if let machine {

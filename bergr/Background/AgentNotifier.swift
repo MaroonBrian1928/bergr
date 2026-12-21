@@ -62,6 +62,7 @@ final class AgentNotifier {
             case "done" where terminal.agentState == .done: kind = .finished
             default: continue
             }
+            if kind == .finished, reportsToParent(terminal, among: new) { continue }
             let key = "\(host.uuidString)|\(terminal.address)|\(terminal.turn ?? 0)|\(terminal.statusMs ?? 0)|\(kind.rawValue)"
             guard !delivered.contains(key) else { continue }
             let name = terminal.displayName
@@ -77,6 +78,16 @@ final class AgentNotifier {
                 question: kind == .needsYou ? question(for: terminal.status) : nil, key: key))
         }
         return result
+    }
+
+    /// A recognised agent (by status.app) whose parent terminal is still live: the parent gets
+    /// its report, so it gets no "finished" alert (blocked and error still alert). Same rule as
+    /// reports_to_parent in bergr-notify.py.
+    nonisolated static func reportsToParent(_ terminal: Terminal, among all: [Terminal]) -> Bool {
+        guard let parent = terminal.parent, !parent.isEmpty, parent != terminal.address,
+              let app = terminal.status?.app?.lowercased(),
+              ["claude", "codex", "agy", "antigravity"].contains(where: { app.hasPrefix($0) }) else { return false }
+        return all.contains { $0.address == parent && $0.isLive }
     }
 
     private let sessions: SessionStore

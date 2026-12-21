@@ -114,8 +114,7 @@ struct CoreUpdateBanner: View {
                     .font(.footnote.weight(.semibold))
                     .buttonStyle(.borderedProminent)
                 Button("Not now", systemImage: "xmark") {
-                    dismissed = dismissed.split(separator: ",").filter { !$0.hasPrefix(dismissKey) }
-                        .map(String.init).appending(dismissKey + release.version).joined(separator: ",")
+                    dismissed = CoreUpdates.dismissing(session.host.id, release.version, in: dismissed)
                 }
                 .labelStyle(.iconOnly)
                 .font(.footnote)
@@ -150,27 +149,37 @@ struct CoreUpdateBanner: View {
         updating = true
         error = nil
         defer { updating = false }
+        error = await updates.update(session)
+    }
+}
+
+extension CoreUpdates {
+    /// The dismissal key for a machine and release, kept in `coreUpdate.dismissed` (comma-separated).
+    nonisolated static func dismissKey(_ host: UUID, _ version: String) -> String { "\(host.uuidString)|\(version)" }
+
+    /// `dismissed` with the machine's earlier dismissals replaced by this release.
+    nonisolated static func dismissing(_ host: UUID, _ version: String, in dismissed: String) -> String {
+        (dismissed.split(separator: ",").filter { !$0.hasPrefix("\(host.uuidString)|") }.map(String.init)
+            + [dismissKey(host, version)]).joined(separator: ",")
+    }
+
+    /// Updates herdr-core on the machine and waits for the reconnect; nil when it worked, else the reason.
+    func update(_ session: HostSession) async -> String? {
         // The core restarts partway through, which can cut this command's line: an error from
         // herdr-core is reported; a dropped line is expected, and the reconnect shows the version.
-        let argv = session.isWindowsHost ? CoreUpdates.windowsUpdate : CoreUpdates.unixUpdate
+        let argv = session.isWindowsHost ? Self.windowsUpdate : Self.unixUpdate
         do {
             let out = try await session.exec(argv, timeout: 180)
-            if let failure = CoreUpdates.failure(out.stdout + "\n" + out.stderr) {
-                error = failure
-                return
-            }
+            if let failure = Self.failure(out.stdout + "\n" + out.stderr) { return failure }
         } catch {
             // The line dropping as the core restarts is expected; anything else shows below.
         }
         // Wait for the reconnect to report the new version.
         for _ in 0..<30 {
-            if CoreUpdates.newer(than: session.coreVersion, latest: updates.latest) == nil { return }
+            if Self.newer(than: session.coreVersion, latest: latest) == nil { return nil }
             try? await Task.sleep(for: .seconds(2))
         }
-        error = "Still on \(session.coreVersion ?? "the old version"). Pull to refresh, or run hc update on the machine."
+        return "Still on \(session.coreVersion ?? "the old version"). Pull to refresh, or run hc update on the machine."
     }
 }
 
-private extension Array {
-    func appending(_ element: Element) -> [Element] { self + [element] }
-}

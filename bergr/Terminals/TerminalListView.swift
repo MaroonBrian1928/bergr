@@ -330,7 +330,8 @@ struct TerminalListView: View {
                 }
                 // Each header has its status's dot: the headers are the legend.
                 ForEach(rows.groups) { group in
-                    Section(isExpanded: expanded("status:\(group.state.rawValue)", initially: group.state != .idle)) {
+                    Section(isExpanded: expanded("status:\(group.state.rawValue)",
+                                                 initially: Self.startsExpanded(group.state, groups: rows.groups.count))) {
                         ForEach(group.rows) { row in
                             rowView(TerminalRow(host: session.host,
                                 terminal: row.terminal, inSpace: true, style: .agent, space: row.space,
@@ -903,5 +904,13 @@ extension AgentState {
         case .working: "working"
         case .idle: "idle"
         }
+    }
+}
+
+extension TerminalListView {
+    /// Idle starts collapsed, unless it is the only group: a machine with only idle agents
+    /// shouldn't open onto an empty-looking list.
+    static func startsExpanded(_ state: AgentState, groups: Int) -> Bool {
+        state != .idle || groups == 1
     }
 }

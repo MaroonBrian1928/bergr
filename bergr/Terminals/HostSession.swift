@@ -127,6 +127,10 @@ final class HostSession {
         try await connectedClient().label(address, labels)
     }
 
+    func send(_ request: SendRequest) async throws -> SendResult {
+        try await connectedClient().send(request)
+    }
+
     func kill(_ address: String) async throws {
         try await connectedClient().kill(address)
     }
@@ -285,6 +289,14 @@ final class HostSession {
     /// The chat feed being followed for a terminal, if one runs (the Usage screen reads its usage).
     @MainActor
     func runningFeed(address: String) -> ChatFeed? { feeds[address]?.feed }
+
+    /// How a terminal's followed chat was started (its agent and process), to read one of its
+    /// sub-agents' threads the same way.
+    @MainActor
+    func chatLaunch(address: String) -> (ChatAgent, FeedStart)? {
+        guard let agent = feeds[address]?.agent, let start = feedStarts[address] else { return nil }
+        return (agent, start)
+    }
 
     /// Background shells the agent left running (its background commands), from its chat feed.
     @MainActor

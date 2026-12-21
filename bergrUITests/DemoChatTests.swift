@@ -11,8 +11,13 @@ final class DemoChatTests: XCTestCase {
         app.launch()
         let row = app.descendants(matching: .any)[demoRowID("t1")].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 15))
-        row.tap()
         let field = app.descendants(matching: .any)["reply-field"].firstMatch
+        // The list still re-sorts as the demo's agents connect (rows glide to new places): a tap
+        // in that moment can miss the row and the chat never opens. Tap again until it does.
+        for _ in 0..<3 where !field.exists {
+            row.tap()
+            _ = field.waitForExistence(timeout: 5)
+        }
         XCTAssertTrue(field.waitForExistence(timeout: 10), "the chat's reply box shows")
         sleep(3)
         field.tap()

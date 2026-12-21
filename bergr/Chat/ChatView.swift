@@ -34,6 +34,7 @@ struct ChatView: View {
     @State private var showingChanges = false
     @State private var showingFiles = false
     @State private var showingHandOff = false
+    @State private var showingDelegate = false
     /// Opened from the limit bar (the agent is out of usage), not the ⋯ menu.
     @State private var handOffAtLimit = false
     @State private var openedFile: FileRef?
@@ -89,6 +90,10 @@ struct ChatView: View {
     /// opening's height changes could trip the bounce guard (no more bottom anchor) or a re-read
     /// reply scrolled to its own top, and the chat opened short of the end.
     @State private var opening = OpeningPin()
+    /// Where to return when reopened (see `ChatReturnSpot`); nil opens at the latest message.
+    @State private var returnTo: ChatReturnSpot.Spot?
+    /// The scroll offset when scrolling last stopped.
+    @State private var restingTop: CGFloat = 0
     /// The connection bar, once the connection has been down a moment (see the task that sets it).
     @State private var connectionBarShown = false
     #if os(macOS)
@@ -187,6 +192,7 @@ struct ChatView: View {
         let _ = RenderProbe.hit("ChatView")
         #endif
         conversationLayer
+        .environment(\.subagentThreadSource, session.flatMap { s in terminal.map { SubagentThreadSource(session: s, address: $0.address) } })
         .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { chatHeight = $0 }
         // Over the conversation, not in the bar below it: showing it mustn't move the list (which
         // would change the distance to the bottom and hide it again, over and over).
@@ -283,10 +289,14 @@ struct ChatView: View {
             // row store outlives the chat), so its height never changes and neither the default
             // anchor nor the opening pin moved it; it showed the conversation's start.
             opening = OpeningPin()
-            scrollToLatest(animated: false)
+            // Scrolled up and left in this app session, nothing new since: back to that spot.
+            returnTo = returnKey.flatMap { ChatReturnSpot.reopen($0) }
+            if let spot = returnTo { rowLimit = max(rowLimit, spot.rowLimit) }
+            restingTop = ChatReturnSpot.restingTop(opening: returnTo, current: restingTop)
+            scrollToOpening()
             Task { @MainActor in
                 await Task.yield()
-                if search == nil, !opening.touched { scrollToLatest(animated: false) }
+                if search == nil, !opening.touched { scrollToOpening() }
             }
             #endif
             if agent == .codex, let session, let address = terminal?.address {
@@ -294,7 +304,15 @@ struct ChatView: View {
                 outbox.restorePending(pending, items: feed.items)
             }
         }
-        .onDisappear { rowStore.chat = nil }
+        .onDisappear {
+            rowStore.chat = nil
+            #if os(iOS)
+            if let returnKey {
+                let spot = ChatReturnSpot.Spot(top: restingTop, lastItem: lastItemMark, rowLimit: rowLimit)
+                ChatReturnSpot.leave(returnKey, away: awayFromLatest && search == nil, spot: spot)
+            }
+            #endif
+        }
         #if os(iOS)
         // `-bergr.demoAttach YES` (screenshots): the demo's Codex question has a scanned sketch attached.
         .task {
@@ -317,6 +335,10 @@ struct ChatView: View {
                     }
                 }
             }
+        }
+        .delegateSheet(isPresented: $showingDelegate, session: session, terminal: terminal)
+        .onChange(of: draft) { _, now in
+            if terminal != nil, DelegateCommand.triggered(now) { draft = ""; showingDelegate = true }
         }
         .sheet(isPresented: $showingHandOff) {
             if let session, let terminal {
@@ -522,7 +544,7 @@ struct ChatView: View {
             .padding(.horizontal, 16)
             .padding(.top, 12)
             // Room between the last message and the reply bar floating over it.
-            .padding(.bottom, 28)
+            .padding(.bottom, 14)
             // A readable line length on a wide screen (iPad, the unfolded Duo), centered.
             .frame(maxWidth: Self.readableWidth)
             .frame(maxWidth: .infinity)
@@ -572,7 +594,16 @@ struct ChatView: View {
         } action: { _, past in
             if past { scrollToLatest(animated: false) }
         }
-        .onScrollPhaseChange { _, phase in
+        // Programmatic scrolls (opening at a spot, the latest) don't pass through idle: follow the
+        // actual offset while nothing is scrolling, so leaving saves where the chat really is.
+        .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, top in
+            if !scroll.scrolling { restingTop = top }
+        }
+        .onScrollPhaseChange { _, phase, context in
+            if phase == .idle {
+                // In the terms `scrollTo(y:)` takes: from the content's top, past the bars' inset.
+                restingTop = context.geometry.contentOffset.y + context.geometry.contentInsets.top
+            }
             if scroll.scrolling != phase.isScrolling { scroll.scrolling = phase.isScrolling }
             if phase == .interacting { opening.touched = true; if bounce.tripped { bounce.reset() } }
         }
@@ -580,7 +611,7 @@ struct ChatView: View {
         .defaultScrollAnchor(bounce.tripped ? nil : .bottom, for: .sizeChanges)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, height in
             if search == nil, opening.holds(settled: feed.settled) {
-                scrollToLatest(animated: false)
+                scrollToOpening()
                 return
             }
             if bounce.record(height: height, at: Date.now.timeIntervalSinceReferenceDate,
@@ -591,6 +622,16 @@ struct ChatView: View {
             }
         }
         .onChange(of: feed.items.count) { if bounce.tripped { bounce.reset() } }
+        // Returning to where the chat was left: its rows arrive after it shows (and its height may
+        // not change on the way), so go there once they're in and laid out.
+        .onChange(of: lastItemMark) {
+            guard returnTo != nil, search == nil, opening.holds(settled: feed.settled) else { return }
+            scrollToOpening()
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(50))
+                if returnTo != nil, !opening.touched { scrollToOpening() }
+            }
+        }
         #if DEBUG
         .modifier(BounceProbe(feed: feed, terminal: terminal, model: model, state: state,
                               on: UserDefaults.standard.bool(forKey: "bergr.bounceProbe")))
@@ -629,6 +670,38 @@ struct ChatView: View {
             if settledAt == nil { settledAt = at }
             return Date.now.timeIntervalSince(at) < 3
         }
+    }
+
+    /// The conversation's last item and what it shows: a reply that grew counts as new too.
+    private var lastItemMark: String? {
+        feed.items.last.map { "\($0.id)|\(String(describing: $0.kind).hashValue)" }
+    }
+
+    /// The chat's key for `ChatReturnSpot`.
+    private var returnKey: String? {
+        guard let session, let address = terminal?.address else { return nil }
+        return "\(session.host.id.uuidString)|\(address)"
+    }
+
+    /// While the chat opens: the spot it was left at (see `returnTo`), else the latest message.
+    private func scrollToOpening() {
+        #if os(iOS)
+        if let spot = returnTo {
+            switch ChatReturnSpot.decide(spot, lastItem: lastItemMark) {
+            case .restore:
+                position.scrollTo(y: spot.top)
+                return
+            case .wait:
+                // Not read yet: stay put (the rows aren't there to scroll to).
+                return
+            case .latest:
+                // Something new arrived: open at the latest instead.
+                returnTo = nil
+                if let returnKey { ChatReturnSpot.forget(returnKey) }
+            }
+        }
+        #endif
+        scrollToLatest(animated: false)
     }
 
     private func scrollToLatest(animated: Bool) {
@@ -822,10 +895,10 @@ struct ChatView: View {
         if showsWorking {
             // One block: the working line, the step running now under it, and what runs in the
             // background (sub-agents, background commands) tucked under that.
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
                 WorkingRow(agent: agent, detail: workingDetail, palette: palette, since: workingSince)
                 if !helpers.isEmpty {
-                    ChatHelperRows(helpers: helpers, host: session?.host.id, palette: palette)
+                    ChatHelperRows(helpers: helpers, host: session?.host.id, palette: palette, session: session)
                         .padding(.leading, 28)
                 }
                 if !loose.isEmpty {
@@ -838,13 +911,15 @@ struct ChatView: View {
             .modifier(ArriveIn(active: true, rise: false))
             .transition(.identity)
         } else if !loose.isEmpty || !helpers.isEmpty, !reading {
-            // Still shown after the turn ends while they run.
-            if !helpers.isEmpty {
-                ChatHelperRows(helpers: helpers, host: session?.host.id, palette: palette)
-            }
-            if !loose.isEmpty {
-                SubagentGroup(agents: loose, palette: palette, open: loose.count <= 5)
-                    .transition(.opacity)
+            // Still shown after the turn ends while they run: one compact block.
+            VStack(alignment: .leading, spacing: 4) {
+                if !helpers.isEmpty {
+                    ChatHelperRows(helpers: helpers, host: session?.host.id, palette: palette, session: session)
+                }
+                if !loose.isEmpty {
+                    SubagentGroup(agents: loose, palette: palette, open: loose.count <= 5)
+                        .transition(.opacity)
+                }
             }
         }
         if noMatches {
@@ -923,6 +998,7 @@ struct ChatView: View {
             canBrowse: canBrowse,
             files: { showingFiles = true },
             handOff: canHandOff ? { handOffAtLimit = limitReset != nil; showingHandOff = true } : nil,
+            delegate: session != nil && terminal != nil ? { showingDelegate = true } : nil,
             info: { onInfo?() })
     }
 
@@ -1103,7 +1179,7 @@ struct ChatView: View {
                 }, palette: palette)
             }
         }
-        CommandSuggestions(commands: feed.commands, draft: $draft, palette: palette)
+        CommandSuggestions(commands: terminal == nil ? feed.commands : feed.commands + [DelegateCommand.command], draft: $draft, palette: palette)
             .padding(.horizontal, 12)
         CompactChip(draft: $draft, palette: palette, fraction: feed.usage?.fraction, state: state, agent: agent)
         if agent == .claude, let newer = feed.newerAgent, newer != dismissedUpdate {
@@ -1607,7 +1683,8 @@ struct ChatView: View {
     private var rows: [Row] {
         var rows: [Row] = []
         var run: [ChatFeed.Item] = []
-        for item in feed.items {
+        let reportsHidden = AgentReportGroups.group(feed.items, searching: search != nil).hidden
+        for item in feed.items where !reportsHidden.contains(item.id) {
             if case .tool = item.kind {
                 run.append(item)
                 continue
@@ -1660,6 +1737,9 @@ struct ChatView: View {
         var info: ChatFeed.QuestionInfo?
         var earlierOpen = false
         var answer: String?
+        // A group of reports from one sender (see AgentReportGroups) and its live status.
+        var earlierReports: [AgentMessage] = []
+        var reportStatus: String?
     }
 
     private func rowKey(_ row: Row, tools: ToolContext, canType: Bool, state: String?) -> RowKey {
@@ -1684,6 +1764,12 @@ struct ChatView: View {
             key.waiting = state == "blocked" && id == tools.lastRowID
         case .item(let item):
             switch item.kind {
+            case .agentMessage(let m) where m.kind == .report:
+                key.earlierReports = AgentReportGroups.group(feed.items, searching: search != nil).earlier[item.id] ?? []
+                if !key.earlierReports.isEmpty, let session, let own = terminal?.address {
+                    key.reportStatus = session.host.isDemo ? DemoChat.reportStatus(m.from)
+                        : AgentReportGroups.liveStatus(m.from, ownAddress: own, in: session.terminals)
+                }
             case .blocked:
                 key.waiting = blockedSending.contains(item.id)
             case .question:
@@ -1781,11 +1867,17 @@ struct ChatView: View {
             case .note(let text):
                 NoteRow(text: text, palette: palette)
             case .agentMessage(let message):
-                AgentMessageRow(message: message, palette: palette) {
+                let resolve: () -> (UUID, String)? = {
                     guard let session, session.state == .connected, let own = terminal?.address,
                           let address = AgentMessage.resolve(message.from, ownAddress: own, in: session.terminals)
                     else { return nil }
                     return (session.host.id, address)
+                }
+                if key.earlierReports.isEmpty {
+                    AgentMessageRow(message: message, palette: palette, resolve: resolve)
+                } else {
+                    AgentReportGroupRow(latest: message, earlier: key.earlierReports, status: key.reportStatus,
+                                        palette: palette, resolve: resolve)
                 }
             case .question(let title, let options):
                 if let info = key.info {
@@ -2335,7 +2427,7 @@ enum LiveRun {
     }
 }
 
-private struct UserBubble: View {
+struct UserBubble: View {
     let text: String
     let palette: ChatPalette
 
@@ -2355,7 +2447,7 @@ private struct UserBubble: View {
 
 /// Sub-agents the agent started: a line like a folded tool run, "name · what it said · N steps" with
 /// a spinner, check or red mark. Several fold into "3 sub-agents (2 running)", opening to each.
-/// Not tappable yet.
+/// A sub-agent's line opens its own thread (`SubagentThreadView`) where the chat set a source.
 struct SubagentGroup: View {
     let agents: [ChatFeed.SubagentInfo]
     let palette: ChatPalette
@@ -2376,7 +2468,7 @@ struct SubagentGroup: View {
         if others > 0 { parts.append("\(others) sub-agent\(others == 1 ? "" : "s")") }
         if shells > 0 { parts.append("\(shells) background command\(shells == 1 ? "" : "s")") }
         var text = parts.joined(separator: ", ")
-        if running > 0 { text += " (\(running) running)" }
+        if running > 0 { text += " · running" }
         return text
     }
 
@@ -2388,12 +2480,12 @@ struct SubagentGroup: View {
                 Button {
                     withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.35)) { open.toggle() }
                 } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         Image(systemName: agents.allSatisfy(\.isShell) ? "terminal" : "person.2.badge.gearshape")
-                            .font(.footnote)
-                            .frame(width: 18)
+                            .font(.caption)
+                            .frame(width: 14)
                         Text(Self.title(agents))
-                            .font(.footnote)
+                            .font(.footnote.weight(.semibold))
                             .lineLimit(1)
                         Image(systemName: "chevron.right")
                             .font(.caption2.weight(.bold))
@@ -2403,17 +2495,18 @@ struct SubagentGroup: View {
                             ProgressView().controlSize(.mini).frame(width: 16)
                         }
                     }
-                    .frame(minHeight: 30)
-                    .contentShape(Rectangle())
+                    .frame(minHeight: 24)
+                    // Short row, full-size tap target.
+                    .contentShape(Rectangle().inset(by: -10))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Self.title(agents))
                 .accessibilityHint(open ? "Hides the sub-agents" : "Shows each sub-agent")
                 if open {
-                    VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 4) {
                         ForEach(agents) { SubagentLine(agent: $0, palette: palette) }
                     }
-                    .padding(.leading, 26)
+                    .padding(.top, 4)
                     .transition(.opacity)
                 }
             }
@@ -2428,6 +2521,8 @@ private struct SubagentLine: View {
     let palette: ChatPalette
     /// A background shell's latest output, opened with a tap.
     @State private var showOutput = false
+    @State private var reading = false
+    @Environment(\.subagentThreadSource) private var threadSource
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private func detail(now: Date) -> String {
@@ -2452,15 +2547,21 @@ private struct SubagentLine: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Button {
+                if !agent.isShell, threadSource != nil { reading = true; return }
                 guard agent.isShell, !agent.output.isEmpty else { return }
                 withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.35)) { showOutput.toggle() }
             } label: {
-                TimelineView(.periodic(from: .now, by: agent.isShell && agent.state == .running ? 1 : 3600)) { context in
-                    line(detail: detail(now: context.date))
+                TimelineView(.periodic(from: .now, by: agent.state == .running ? 1 : 3600)) { context in
+                    line(detail: detail(now: context.date), now: context.date)
                 }
             }
             .buttonStyle(.plain)
-            .accessibilityHint(agent.isShell && !agent.output.isEmpty ? (showOutput ? "Hides its output" : "Shows its latest output") : "")
+            .accessibilityIdentifier("subagent-line-" + agent.id)
+            .sheet(isPresented: $reading) {
+                if let threadSource { SubagentThreadSheet(source: threadSource, agent: agent) }
+            }
+            .accessibilityHint(!agent.isShell && threadSource != nil ? "Opens its conversation" :
+                               agent.isShell && !agent.output.isEmpty ? (showOutput ? "Hides its output" : "Shows its latest output") : "")
             if showOutput, !agent.output.isEmpty {
                 Text(agent.output)
                     .font(.caption.monospaced())
@@ -2476,11 +2577,11 @@ private struct SubagentLine: View {
         }
     }
 
-    private func line(detail: String) -> some View {
-        HStack(spacing: 8) {
+    private func line(detail: String, now: Date) -> some View {
+        HStack(spacing: 6) {
             Image(systemName: agent.isShell ? "terminal" : "person.2.badge.gearshape")
-                .font(.footnote)
-                .frame(width: 18)
+                .font(.caption)
+                .frame(width: 14)
             (Text(agent.name).fontWeight(.semibold) + Text(detail))
                 .font(.footnote)
                 .lineLimit(1)
@@ -2488,16 +2589,21 @@ private struct SubagentLine: View {
             Spacer(minLength: 0)
             Group {
                 switch agent.state {
-                case .running: ProgressView().controlSize(.mini)
+                // No spinner per row (the working line and the group header have one): the time.
+                case .running:
+                    if !agent.isShell, let started = agent.started {
+                        Text(Self.duration(max(0, now.timeIntervalSince(started)))).font(.caption.monospacedDigit())
+                            .fixedSize()
+                    }
                 case .done: Image(systemName: "checkmark").font(.footnote)
                 case .unknown: Image(systemName: "questionmark.circle").font(.footnote)
                 case .failed: Image(systemName: "xmark").font(.footnote.weight(.bold)).foregroundStyle(.red)
                 }
             }
-            .frame(width: 16)
+            .frame(minWidth: 16)
         }
-        .frame(minHeight: 30)
-        .contentShape(Rectangle())
+        .frame(minHeight: 24)
+        .contentShape(Rectangle().inset(by: -10))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(agent.isShell ? "Background command" : "Sub-agent") \(agent.name), \(agent.state.rawValue)\(detail)")
     }
@@ -3758,6 +3864,7 @@ private struct MoreMenuSlot: View {
     let canBrowse: Bool
     let files: () -> Void
     var handOff: (() -> Void)? = nil
+    var delegate: (() -> Void)? = nil
     let info: () -> Void
 
     var body: some View {
@@ -3771,7 +3878,7 @@ private struct MoreMenuSlot: View {
             currentMode: PermissionModes.current(agent, in: model.textLines, saved: feed.usage?.mode),
             saved: feed.usage?.mode, canSetMode: canSetMode, canManage: canManage,
             search: search, canBrowse: canBrowse, files: files, usage: usage,
-            permissions: { choosingMode = true }, info: info, handOff: handOff,
+            permissions: { choosingMode = true }, info: info, handOff: handOff, delegate: delegate,
             exporting: { ConversationExportButtons(feed: feed, agent: agent) },
             restart: { lifecycle.confirming = .restart }, end: { lifecycle.confirming = .end })
         .equatable()
@@ -3808,6 +3915,8 @@ private struct MoreMenu: View, Equatable {
     let info: () -> Void
     /// Hand Off…: another agent carries on from this chat; nil where it isn't offered.
     let handOff: (() -> Void)?
+    /// Start Agent…: a helper from a template, under this chat's terminal.
+    let delegate: (() -> Void)?
     let exporting: () -> ConversationExportButtons
     let restart: () -> Void
     let end: () -> Void
@@ -3816,7 +3925,7 @@ private struct MoreMenu: View, Equatable {
         a.agent == b.agent && a.hasUsage == b.hasUsage && a.hasInfo == b.hasInfo
             && a.currentMode == b.currentMode && a.saved == b.saved && a.canSetMode == b.canSetMode
             && a.canManage == b.canManage && a.canBrowse == b.canBrowse
-            && (a.handOff == nil) == (b.handOff == nil)
+            && (a.handOff == nil) == (b.handOff == nil) && (a.delegate == nil) == (b.delegate == nil)
     }
 
     var body: some View {
@@ -3848,6 +3957,9 @@ private struct MoreMenu: View, Equatable {
                 exporting()
                 if let handOff {
                     Button("Hand Off…", systemImage: "arrow.triangle.branch", action: handOff)
+                }
+                if let delegate {
+                    Button("Start Agent…", systemImage: "person.badge.plus", action: delegate)
                 }
             }
             if canManage {
@@ -4080,6 +4192,7 @@ struct ChatHelperRows: View {
     let helpers: [Terminal]
     let host: UUID?
     let palette: ChatPalette
+    var session: HostSession? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -4090,16 +4203,21 @@ struct ChatHelperRows: View {
                                                     userInfo: ["host": host, "address": helper.address])
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: "terminal").font(.caption)
+                        if ChatAgent.detect(helper) != nil {
+                            AgentLogo(kind: AgentKind.of(helper), size: 14)
+                        } else {
+                            Image(systemName: "terminal").font(.caption).frame(width: 14)
+                        }
                         Text(AgentsOrdering.title(helper)).font(.footnote.weight(.semibold)).lineLimit(1)
                         Text("· " + HelperRows.status(helper)).font(.footnote).lineLimit(1)
                     }
                     .foregroundStyle(palette.secondary)
-                    .frame(minHeight: 28)
-                    .contentShape(Rectangle())
+                    .frame(minHeight: 24)
+                    .contentShape(Rectangle().inset(by: -10))
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("helper-" + helper.address)
+                .modifier(HelperMessageMenu(session: session, helper: helper))
             }
         }
     }

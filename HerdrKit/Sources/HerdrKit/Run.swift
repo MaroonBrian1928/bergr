@@ -15,6 +15,8 @@ public struct RunRequest: Encodable, Sendable {
     public var env: [String: String]?
     /// Another machine added on this core.
     public var on: String?
+    /// The terminal it runs under (`t3`): it nests there and reports back to it.
+    public var parent: String?
 
     /// The terminal identity herdr-app gives its terminals.
     public static let terminalEnvironment = ["TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "herdr"]
@@ -22,7 +24,7 @@ public struct RunRequest: Encodable, Sendable {
     public init(
         argv: [String]? = nil, line: String? = nil, cwd: String? = nil, name: String? = nil,
         labels: [String: String]? = nil, keep: Bool? = nil, env: [String: String]? = Self.terminalEnvironment,
-        on: String? = nil
+        on: String? = nil, parent: String? = nil
     ) {
         self.argv = argv
         self.line = line
@@ -32,6 +34,7 @@ public struct RunRequest: Encodable, Sendable {
         self.keep = keep
         self.env = env
         self.on = on
+        self.parent = parent
     }
 }
 

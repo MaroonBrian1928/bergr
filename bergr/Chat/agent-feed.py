@@ -37,6 +37,10 @@
 #    "session":{"percent":..,"resets_at":<epoch s>}|null,"weekly":{..}|null,
 #    "observed_at":<original snapshot epoch s>|null}             context and plan usage
 # Usage: agent-feed.py <claude|codex|antigravity> <pid> <cwd> [session-id|-] [expensive 0|1] [cursor-session|-] [cursor-offset] [once]
+# With "sub" <id> as the 8th and 9th arguments it streams one sub-agent's own conversation instead
+# (Claude: <session>/subagents/agent-<id>.jsonl beside the session it finds; Codex: the child rollout
+# whose thread id is <id>), as ordinary msg/tool events. The id must be [A-Za-z0-9_-]; nothing else
+# is read. See SubSource.
 # With "once" as the 8th argument the helper follows nothing: it prints the newest usage event of the
 # agent's transcript (or {"t":"none"}) and exits. The Usage screen and the 80% alerts read agents
 # whose chat isn't open this way.
@@ -64,6 +68,9 @@ try:
 except ValueError:
     CURSOR = None
 ONCE = _arg(8) == "once"
+SUB = _arg(9, "") if _arg(8) == "sub" else None  # a sub-agent's id: follow its thread
+if SUB is not None and not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", SUB):
+    SUB = ""  # not a valid id: nothing is found
 PING_EVERY = 15 # seconds of silence before a keep-alive ping
 CURSOR_EVERY = 3
 MAX_IMAGE = 1_500_000  # decoded bytes
@@ -718,16 +725,61 @@ def tool_summary(args):
     return short(what or does or "")
 
 
-class Tail:
-    """Reads complete new lines from a growing file."""
+def contained(path, root):
+    """True when path lies below root and no component from root down (path included) is a
+    symlink or missing; the file itself must be a regular file."""
+    import stat
+    root = os.path.abspath(root)
+    rel = os.path.relpath(os.path.abspath(path), root)
+    if rel == "." or rel.startswith("..") or os.path.isabs(rel):
+        return False
+    cur = root
+    parts = rel.split(os.sep)
+    for i, part in enumerate(parts):
+        cur = os.path.join(cur, part)
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            return False
+        if stat.S_ISLNK(st.st_mode):
+            return False
+        if i == len(parts) - 1:
+            return stat.S_ISREG(st.st_mode)
+        if not stat.S_ISDIR(st.st_mode):
+            return False
+    return False
 
-    def __init__(self, path):
-        self.path, self.offset, self.rest = path, 0, b""
+
+def open_contained(path, root):
+    """Opens path for reading only when it stays inside root (see contained): O_NOFOLLOW, and the
+    opened file must be the one the checked path names (no swap between check and open)."""
+    if not contained(path, root):
+        raise OSError("outside its folder: " + path)
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        st, want = os.fstat(fd), os.lstat(path)
+        if (st.st_dev, st.st_ino) != (want.st_dev, want.st_ino) or not contained(path, root):
+            raise OSError("changed while opening: " + path)
+    except BaseException:
+        os.close(fd)
+        raise
+    return os.fdopen(fd, "rb")
+
+
+class Tail:
+    """Reads complete new lines from a growing file. With a root, every (re)open checks the file
+    is still inside it, without symlinks (see open_contained)."""
+
+    def __init__(self, path, root=None):
+        self.path, self.offset, self.rest, self.root = path, 0, b"", root
+
+    def open(self):
+        return open_contained(self.path, self.root) if self.root else open(self.path, "rb")
 
     def start_backlog(self, lines):
         # Start near the end of a big file: about `lines` lines back.
-        size = os.path.getsize(self.path)
-        with open(self.path, "rb") as f:
+        with self.open() as f:
+            size = os.fstat(f.fileno()).st_size
             pos = size
             count = 0
             while pos > 0 and count <= lines:
@@ -741,7 +793,7 @@ class Tail:
 
     def lines(self):
         try:
-            with open(self.path, "rb") as f:
+            with self.open() as f:
                 f.seek(self.offset)
                 data = f.read()
         except OSError:
@@ -867,6 +919,7 @@ class SubTrack:
     def __init__(self, sid, path, parent, name, kind, parse):
         self.id, self.path, self.parent, self.name, self.kind, self.parse = sid, path, parent, name, kind, parse
         self.steps, self.summary, self.force, self.last, self.born = 0, "", None, None, ""
+        self.started = None  # epoch seconds, when known (Claude: its meta file was written at spawn)
         self.tail = Tail(path)
         try:
             self.tail.offset = max(0, os.path.getsize(path) - SUB_READ)
@@ -885,6 +938,8 @@ class SubTrack:
         state = self.force or ("done" if quiet else "running")
         ev = {"t": "subagent", "id": self.id, "parent": self.parent, "name": self.name, "kind": self.kind,
               "state": state, "steps": self.steps, "summary": self.summary}
+        if self.started:
+            ev["started"] = self.started
         if ev == self.last:
             return None
         self.last = ev
@@ -1064,7 +1119,8 @@ class Claude:
             if text and text.strip():
                 yield {"t": "msg", "id": (d.get("uuid") or str(id(d))) + ".0", "role": "user", "text": text}
             return
-        if kind not in ("user", "assistant") or d.get("isMeta") or d.get("isSidechain"):
+        # A sub-agent's own transcript is all sidechain records: shown when following that thread.
+        if kind not in ("user", "assistant") or d.get("isMeta") or (d.get("isSidechain") and SUB is None):
             return
         if kind == "user" and isinstance((d.get("message") or {}).get("content"), str):
             yield from self.unqueue(d["message"]["content"])
@@ -1289,6 +1345,10 @@ class Claude:
                 tr = SUBS[aid] = SubTrack(aid, tx, meta.get("toolUseId"),
                                           short(meta.get("description") or meta.get("agentType") or "Sub-agent", 80),
                                           meta.get("agentType") or "claude", self.parse_child)
+                try:
+                    tr.started = round(os.path.getmtime(meta_path))
+                except OSError:
+                    pass
             res = (self.results or {}).get(tr.parent)
             if res and res["error"]:
                 tr.force = "failed"
@@ -1385,6 +1445,8 @@ def hc_message(eid, text):
     hc = {"kind": "message"}
     if attrs.get("from"):
         who = attrs["from"].split(None, 1)
+        if not who:
+            return None
         hc.update(kind="task" if "reach" in attrs else "report", **{"from": who[0]},
                   name=who[1] if len(who) > 1 else "")
     else:
@@ -1535,6 +1597,8 @@ class Codex:
                     tr = SUBS[f] = SubTrack(meta.get("id") or os.path.basename(f), f, None,
                                             short(name or "Sub-agent", 80), "codex", self.parse_child)
                     tr.born = str(meta.get("timestamp") or "")
+                    tr.started = record_time(meta)
+                    tr.started = round(tr.started) if tr.started else None
                 if tr is False:
                     continue
                 if tr.parent is None:
@@ -2531,7 +2595,7 @@ def follow_jsonl(source):
         now = source.locate() if tick % 5 == 0 else path
         tick += 1
         if now and now != path:
-            path, tail, said_none = now, Tail(now), False
+            path, tail, said_none = now, Tail(now, getattr(source, "root", None)), False
             SUBS.clear()
             name = os.path.basename(now)
             try:
@@ -2792,7 +2856,7 @@ def read_usage_once(source):
     if not path:
         return None
     for lines in (300, 4000):
-        tail = Tail(path)
+        tail = Tail(path, getattr(source, "root", None))
         try:
             tail.start_backlog(lines)
         except OSError:
@@ -2840,6 +2904,36 @@ def sweep_handoffs(max_age=86400):
             pass
 
 
+class SubSource:
+    """One sub-agent's thread, followed like a conversation: the parent session is found as usual,
+    and only that session's sub-agent file with this id is read (no subagents of its own)."""
+
+    def __init__(self, source):
+        self.source, self.root = source, None
+
+    def locate(self):
+        """The thread's file, only when no component below its folder is a symlink; `root` is that
+        folder, so every read reopens it with the same check (see Tail)."""
+        if not SUB:
+            return None
+        parent = self.source.locate()
+        if not parent:
+            return None
+        if AGENT == "claude":
+            root = parent[: -len(".jsonl")]
+            path = os.path.join(root, "subagents", f"agent-{SUB}.jsonl")
+        else:
+            root = os.path.join(HOME, ".codex", "sessions")
+            path = next((tr.path for tr in self.source.subagents(parent) if tr.id == SUB), None)
+        if path and contained(path, root):
+            self.root = root
+            return path
+        return None
+
+    def parse(self, d):
+        return self.source.parse(d)
+
+
 def main():
     sweep_handoffs()
     if ONCE:
@@ -2847,7 +2941,9 @@ def main():
         return
     threading.Thread(target=serve_requests, daemon=True).start()
     try:
-        if AGENT == "claude":
+        if SUB is not None and AGENT in ("claude", "codex"):
+            follow_jsonl(SubSource(Claude() if AGENT == "claude" else Codex()))
+        elif AGENT == "claude":
             follow_jsonl(Claude())
         elif AGENT == "codex":
             follow_jsonl(Codex())

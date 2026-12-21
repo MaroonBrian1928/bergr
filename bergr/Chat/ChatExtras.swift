@@ -136,7 +136,7 @@ struct ImageBubble: View {
                 .buttonStyle(.plain)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: fromUser ? .trailing : .leading)
                 .contentShape(Rectangle())
-                .accessibilityLabel("Image")
+                .accessibilityLabel(fromUser ? "Your image" : "Image from the agent")
                 .accessibilityHint("Opens the image full screen, to zoom")
                 .platformCover(isPresented: $showing) {
                     // No zoom transition: its drag-to-close gesture took every pinch and pan.

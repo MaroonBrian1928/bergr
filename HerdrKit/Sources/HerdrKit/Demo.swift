@@ -223,6 +223,7 @@ private actor DemoEngine {
             labels: params["labels"] as? [String: String] ?? [:],
             foreground: .init(pid: Int32(40_000 + nextTerminal), name: "zsh", argv: ["zsh"], cwd: cwd),
             createdMs: DemoScript.now)
+        terminal.parent = params["parent"] as? String
         if let argv = params["argv"] as? [String], let first = argv.first {
             // A template or command: show it as a fresh agent that waits for its first turn.
             terminal.argv = argv
@@ -238,6 +239,10 @@ private actor DemoEngine {
         }
         terminals.append(terminal)
         emit("created", address, data: try json(terminal))
+        // A template run says whether its task went in; the demo always delivers it.
+        if let first = (params["argv"] as? [String])?.first, DemoScript.templateNames.contains(first) {
+            terminal.firstMessage = FirstMessage(sent: true)
+        }
         return terminal
     }
 
@@ -633,6 +638,7 @@ struct DemoTerminal: Encodable, Sendable {
     var parent: String?
     var turn: UInt64 = 0
     var statusMs: UInt64?
+    var firstMessage: FirstMessage?
 
     init(address: String, name: String? = nil, argv: [String], cwd: String, state: String = "live",
          title: String? = nil, status: DemoStatus? = nil, labels: [String: String] = [:],
@@ -660,6 +666,7 @@ struct DemoTerminal: Encodable, Sendable {
         case createdMs = "created_ms"
         case exitCode = "exit_code"
         case statusMs = "status_ms"
+        case firstMessage = "first_message"
     }
 }
 

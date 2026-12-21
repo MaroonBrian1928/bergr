@@ -1,0 +1,77 @@
+{
+ "_comment": "Shared by AgentNotifierTests and scripts/test_bergr_notify.py: does a terminal (t1) alert, given its parent t0.",
+ "cases": [
+  {
+   "name": "claude child finished, parent live",
+   "app": "claude-code",
+   "parent": "t0",
+   "parent_live": true,
+   "state": "done",
+   "alert": false
+  },
+  {
+   "name": "codex child finished, parent live",
+   "app": "codex",
+   "parent": "t0",
+   "parent_live": true,
+   "state": "done",
+   "alert": false
+  },
+  {
+   "name": "agy child finished, parent live",
+   "app": "agy",
+   "parent": "t0",
+   "parent_live": true,
+   "state": "done",
+   "alert": false
+  },
+  {
+   "name": "agent child blocked still alerts",
+   "app": "claude-code",
+   "parent": "t0",
+   "parent_live": true,
+   "state": "blocked",
+   "alert": true
+  },
+  {
+   "name": "agent child error still alerts",
+   "app": "codex",
+   "parent": "t0",
+   "parent_live": true,
+   "state": "error",
+   "alert": true
+  },
+  {
+   "name": "orphaned agent child finished",
+   "app": "claude-code",
+   "parent": "t0",
+   "parent_live": false,
+   "state": "done",
+   "alert": true
+  },
+  {
+   "name": "independent agent finished",
+   "app": "claude-code",
+   "parent": null,
+   "parent_live": false,
+   "state": "done",
+   "alert": true
+  },
+  {
+   "name": "plain program child finished",
+   "app": "cargo",
+   "parent": "t0",
+   "parent_live": true,
+   "state": "done",
+   "alert": true
+  },
+  {
+   "name": "child without app finished",
+   "app": null,
+   "parent": "t0",
+   "parent_live": true,
+   "state": "done",
+   "alert": true
+  }
+ ]
+}

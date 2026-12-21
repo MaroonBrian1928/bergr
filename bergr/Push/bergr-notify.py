@@ -31,7 +31,7 @@ import urllib.parse
 import urllib.request
 
 # Bumped when the script changes; the app compares it with the installed copy to offer updates.
-VERSION = 31
+VERSION = 32
 CONFIG_PATH = os.path.expanduser("~/.config/bergr/push.json")
 # Windows: child processes (hc, curl, git) get no console window; the helper runs under pythonw.exe,
 # where each console child would otherwise flash a window.
@@ -1742,6 +1742,24 @@ def apply_event(terms, line):
 _BAD_TURN_LOGGED = set()
 
 
+QUIET_CHILD_APPS = ("claude", "codex", "agy", "antigravity")
+
+
+def reports_to_parent(term, terms):
+    """A recognised agent (by status.app) started by a terminal that is still live: its parent
+    gets its report, so its "finished" alert is left out (blocked and error still alert). The
+    same rule as AgentNotifier.reportsToParent in the app."""
+    parent = term.get("parent")
+    if not isinstance(parent, str) or not parent or parent == term.get("address"):
+        return False
+    status = term.get("status") if isinstance(term.get("status"), dict) else {}
+    app = _text(status.get("app")).lower()
+    if not app.startswith(QUIET_CHILD_APPS):
+        return False
+    p = terms.get(parent)
+    return isinstance(p, dict) and p.get("state") == "live"
+
+
 def alerts_for(prev_state, line, machine=""):
     """Processes one `hc events` line. Returns (new_state, alerts); alerts are dicts with
     address, turn, state, title, body. A malformed line leaves the state unchanged."""
@@ -1781,6 +1799,10 @@ def alerts_for(prev_state, line, machine=""):
         # Another machine's terminal ("box/t2"): this core follows it too, but that machine's own
         # helper alerts for it. Alerting here as well sent every alert twice.
         if "/" in address:
+            continue
+        # A sub-agent's finish goes to its parent, not the phone. The auto-mode blocked-command
+        # alert below still fires: that one needs the user.
+        if state == "done" and reports_to_parent(term, terms) and not blocked_command(address):
             continue
         turn = term.get("turn")
         if not isinstance(turn, int) or isinstance(turn, bool):

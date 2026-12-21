@@ -17,6 +17,20 @@ struct ChatFeedTests {
         #expect(ChatAgent.sessionHint(argv: ["node", "/opt/bin/codex", "resume", "abc-123"]) == "abc-123")
     }
 
+    @Test func detectsAgentBehindShellWrapper() throws {
+        let line = "codex --no-daemon -c check_for_update_on_startup=false -m gpt-6.3-astra --sandbox read-only"
+        #expect(ChatAgent.detect(name: "sh", argv: ["sh", "-c", line]) == .codex)
+        #expect(ChatAgent.detect(name: "sh", argv: ["/bin/sh", "-c", "exec env -u X FOO=1 claude --resume abc"]) == .claude)
+        #expect(ChatAgent.detect(name: "cmd", argv: ["cmd.exe", "/c", "agy chat"]) == .antigravity)
+        #expect(ChatAgent.detect(name: "sh", argv: ["sh", "-c", "ls -la"]) == nil)
+        #expect(ChatAgent.sessionHint(argv: ["sh", "-c", "codex resume abc-123"]) == "abc-123")
+        // A terminal: status.app first, then the foreground program, then its argv.
+        let json = #"{"address":"t25","argv":["sh","-c","codex -m x"],"cols":80,"rows":24,"created_ms":1,"cwd":"/r","state":"live","labels":{},"#
+            + #""foreground":{"argv":["codex","--no-daemon"],"cwd":"/r","name":"codex","pid":7},"status":{"app":"codex","state":"idle"}}"#
+        let terminal = try JSONDecoder().decode(Terminal.self, from: Data(json.utf8))
+        #expect(ChatAgent.detect(terminal) == .codex)
+    }
+
     @Test func noSessionHint() {
         #expect(ChatAgent.sessionHint(argv: ["claude"]) == nil)
         #expect(ChatAgent.sessionHint(argv: ["claude", "--resume"]) == nil)

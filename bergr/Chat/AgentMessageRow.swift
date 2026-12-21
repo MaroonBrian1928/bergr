@@ -186,8 +186,9 @@ struct BlockedChildBar: View {
                     }
                     .font(.footnote)
                     .foregroundStyle(palette.secondary)
-                    .frame(minHeight: 32)
-                    .contentShape(Rectangle())
+                    .frame(minHeight: 26)
+                    // Compact row, full-size tap target.
+                    .contentShape(Rectangle().inset(by: -9))
                 }
                 .buttonStyle(.plain)
                 .disabled(!live)

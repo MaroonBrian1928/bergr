@@ -94,6 +94,11 @@ enum DemoChat {
         .init(address: "t10", title: "docs", reason: BlockedChildBar.reason(nil)),
     ]
 
+    /// The reviewer's live status in the agent-message demo (it has no real terminal there).
+    static func reportStatus(_ from: String) -> String? {
+        from == "t9" && UserDefaults.standard.bool(forKey: "bergr.demoAgentMessages") ? "blocked" : nil
+    }
+
     static func conversation(address: String, agent: ChatAgent) -> Conversation {
         switch address {
         case DemoBeat.websiteAgent: website
@@ -108,8 +113,14 @@ enum DemoChat {
                  "text": "Check the widget tests and fix what fails.\nKeep the changes small.\nSend me a summary when done.\nList anything you skipped.",
                  "at": at(12)],
                 Self.agent("h-a1", 12, "On it. Starting a reviewer for the fix."),
-                ["t": "msg", "id": idPrefix + "h-r1", "role": "user", "hc": ["kind": "report", "from": "t7", "name": "review"],
+                ["t": "msg", "id": idPrefix + "h-r1", "role": "user", "hc": ["kind": "report", "from": "t9", "name": "reviewer"],
                  "text": "Looked at the fix. Two notes in the diff.", "at": at(9)],
+                Self.agent("h-a3", 9, "Thanks, fixing both."),
+                ["t": "msg", "id": idPrefix + "h-r2", "role": "user", "hc": ["kind": "report", "from": "t9", "name": "reviewer"],
+                 "text": "Second pass: one note left.", "at": at(9)],
+                Self.agent("h-a4", 9, "Done."),
+                ["t": "msg", "id": idPrefix + "h-r3", "role": "user", "hc": ["kind": "report", "from": "t9", "name": "reviewer"],
+                 "text": "Third pass: no notes left in the diff.", "at": at(9)],
                 ["t": "msg", "id": idPrefix + "h-n1", "role": "user", "text": "t9 reviewer is blocked (permission).",
                  "hc": ["kind": "note", "from": "t9", "name": "reviewer", "state": "blocked", "detail": "permission"], "at": at(8)],
                 ["t": "msg", "id": idPrefix + "h-n2", "role": "user", "text": "t8 exited (exit 0).",
@@ -295,7 +306,7 @@ enum DemoChat {
         let check = "c-check", link = "c-link", tests = "c-tests"
         func sub(_ id: String, _ parent: String, _ name: String, _ state: String, _ steps: Int, _ summary: String) -> Event {
             ["t": "subagent", "id": idPrefix + id, "parent": idPrefix + parent, "name": name, "kind": "explorer",
-             "state": state, "steps": steps, "summary": summary]
+             "state": state, "steps": steps, "summary": summary, "started": at(5)]
         }
         func steps(_ done: Int) -> Event {
             let texts = ["Back up the staging cluster", "Check compatibility", "Upgrade with db-upgrade --link",
@@ -1059,3 +1070,21 @@ extension ChatFeed {
     }
 }
 #endif
+
+extension DemoChat {
+    /// A demo sub-agent's own conversation (the upgrade's first sub-agent), for its thread view.
+    static func subagentThread(_ id: String) -> [Event]? {
+        guard id == idPrefix + "c-s1" else { return nil }
+        let p = "c-s1-"
+        return [
+            user(p + "u1", 5, "Check our extensions against version 18. Report anything that breaks."),
+            agent(p + "a1", 5, "I'll list the installed extensions, then read the 18 notes for each."),
+            tool(p + "t1", "shell", "db -c 'select name from extensions'"),
+            out(p + "t1", "stats\ntext_search\ngeo"),
+            tool(p + "t2", "shell", "grep -n stats notes/18.md"),
+            out(p + "t2", "212: stats: view columns renamed"),
+            agent(p + "a2", 4, "Two are fine. **stats** renamed two view columns in 18, so the report query needs a small change."),
+            tool(p + "t3", "read", "notes/18.md"),
+        ]
+    }
+}

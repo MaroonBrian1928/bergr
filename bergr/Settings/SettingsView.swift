@@ -8,6 +8,7 @@ struct SettingsView: View {
     @Environment(HostStore.self) private var hosts
     @Environment(KeyLibrary.self) private var keys
     @State private var editing: Host?
+    @State private var confirmingReset = false
     @State private var sampleResult: String?
     @State private var importing = false
     @State private var importResult: String?
@@ -130,9 +131,14 @@ struct SettingsView: View {
             // One Group, so a look's translucent row fill reaches every row.
             Group {
                 Section {
+                    // Resetting throws away the simulated conversations: ask first.
                     Button(hosts.hasDemo ? "Reset Demo" : "Try Demo") {
-                        hosts.resetDemo()
-                        addDemo()
+                        if hosts.hasDemo { confirmingReset = true } else { hosts.resetDemo(); addDemo() }
+                    }
+                    .confirmationDialog("Reset the demo?", isPresented: $confirmingReset, titleVisibility: .visible) {
+                        Button("Reset Demo", role: .destructive) { hosts.resetDemo(); addDemo() }
+                    } message: {
+                        Text("The demo machines start over; replies and answers you gave there are lost.")
                     }
                     ForEach(hosts.hosts) { host in
                         Button {
@@ -233,7 +239,7 @@ struct SettingsView: View {
                         ForEach(QuietAgents.choices, id: \.seconds) { Text($0.title).tag($0.seconds) }
                     } label: {
                         Label {
-                            Text("Hide finished agents after")
+                            Text("Hide inactive agents after")
                         } icon: {
                             SettingsIcon("clock.fill", color: .orange)
                         }
