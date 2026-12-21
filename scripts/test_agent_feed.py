@@ -606,6 +606,30 @@ class ToolOutput(Base):
         self.assertNotIn("b1", ns["BG"])
         self.assertIn({"t": "toolout", "id": "t", "text": ""}, events)
 
+    def test_resume_settles_shells_from_before_the_cursor(self):
+        # A Code Mode shell: its end notice is written first, its launch record later; both lie
+        # far before the app's cursor, so the app's cached "running" must be settled on resume.
+        ns = load("claude", self.home)
+        path = os.path.join(self.home, "s.jsonl")
+        note = "<task-notification><task-id>b1</task-id><status>completed</status></task-notification>"
+        rows = [{"type": "user", "message": {"content": note}},
+                {"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "build"}}]}},
+                {"type": "user", "toolUseResult": {"backgroundTaskId": "b1"},
+                 "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": ""}]}},
+                {"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "serve"}}]}},
+                {"type": "user", "toolUseResult": {"backgroundTaskId": "b2"},
+                 "message": {"content": [{"type": "tool_result", "tool_use_id": "t2", "content": ""}]}}]
+        rows += [{"type": "user", "message": {"content": "x" * 1000}}] * 400  # past the 256 KB window
+        write_jsonl(path, rows)
+        shells = {}
+        ns["usage_before"](ns["Claude"](), path, os.path.getsize(path), shells)
+        self.assertEqual(shells["bg-b1"]["state"], "done")
+        self.assertEqual(shells["bg-b2"]["state"], "running")
+        self.assertIn("b2", ns["BG"])  # still watched, so bg_tick can end it
+        self.assertNotIn("b1", ns["BG"])
+
     def test_char_limit(self):
         ns = load("claude", self.home)
         tail = ns["tool_tail"]("x" * 5000)

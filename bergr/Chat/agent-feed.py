@@ -2423,25 +2423,39 @@ def cursor_of(tail):
     return tail.offset - len(tail.rest or b"")
 
 
-def usage_before(source, path, offset):
-    """Reads what precedes a resume point, so the parser knows its tool calls, and returns the last usage."""
+SHELL_MARKS = (b"backgroundTaskId", b"task-notification", b"Successfully stopped")
+
+
+def usage_before(source, path, offset, shells=None):
+    """Reads what precedes a resume point, so the parser knows its tool calls, and returns the last usage.
+    Background shells are followed through the whole of it: the app's cached chat can hold a shell
+    as running whose end came before the cursor (or, with Code Mode, whose launch record was written
+    after its end), and nothing after the cursor would ever settle it. Their latest states go into
+    `shells` (by event id), and the ones still running into BG, where bg_tick watches them."""
     usage = None
     try:
         start = max(0, offset - 256 * 1024)
         with open(path, "rb") as f:
-            f.seek(start)
+            if shells is not None:
+                head = f.read(start)
+            else:
+                head = b""
+                f.seek(start)
             data = f.read(offset - start)
         lines = data.split(b"\n")
         if start:
             lines = lines[1:]
-        for raw in lines:
+        early = [raw for raw in head.split(b"\n") if any(m in raw for m in SHELL_MARKS)]
+        for n, raw in enumerate(early + lines):
             try:
                 d = json.loads(raw)
             except Exception:
                 continue
             for ev in timed(d, source.parse(d)):
-                if ev.get("t") == "usage":
+                if ev.get("t") == "usage" and n >= len(early):
                     usage = ev
+                elif shells is not None and ev.get("t") == "subagent" and ev.get("kind") == "shell":
+                    shells.setdefault(ev["id"], {}).update(ev)
     except Exception:
         pass
     return usage
@@ -2467,9 +2481,12 @@ def follow_jsonl(source):
                 # Same conversation as the app has: send only what follows its cursor.
                 tail.offset, tail.rest = CURSOR[1], b""
                 emit({"t": "resume"})
-                usage = usage_before(source, now, CURSOR[1])
+                shells = {}
+                usage = usage_before(source, now, CURSOR[1], shells)
                 if usage:
                     emit(usage)
+                for ev in shells.values():
+                    emit(ev)
                 sent_cursor, sent_at = (name, CURSOR[1]), time.time()
                 INTRO[0] = True  # the app still has its commands and models
             else:
