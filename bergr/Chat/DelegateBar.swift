@@ -5,7 +5,12 @@ import SwiftUI
 /// under this chat's terminal (`terminal.run` with `parent`), in its folder, so it nests there as a helper.
 enum DelegateCommand {
     static let name = "/delegate"
-    static let command = ChatFeed.Command(name: name, description: "Start a helper agent from a template")
+    static let command = ChatFeed.Command(name: name, description: "Start a helper agent")
+
+    /// The agent's commands with this one first; one of its own by the same name can't be reached.
+    static func adding(to commands: [ChatFeed.Command]) -> [ChatFeed.Command] {
+        [command] + commands.filter { $0.name != name }
+    }
 
     /// The draft is this command with the task still to come or being typed: the bar shows. (Just
     /// "/delegate" is still a match in the command suggestions.)
@@ -43,9 +48,12 @@ enum DelegateCommand {
 
     /// `terminal.run` for a template: the template name and the task as argv, never a shell line.
     static func request(template: String, task: String, cwd: String?, name: String?, parent: String) -> RunRequest {
-        var request = RunRequest(argv: [template, task], cwd: cwd, name: name)
-        // `machine/t7`: start it on that machine, under that terminal.
-        if let slash = parent.lastIndex(of: "/") { request.on = String(parent[..<slash]) }
+        // `machine/t7`: start it on that machine, under that terminal (just `t7` there).
+        let slash = parent.lastIndex(of: "/")
+        let id = slash.map { String(parent[parent.index(after: $0)...]) } ?? parent
+        // Said in the task: the core doesn't tell the worker whom to report to.
+        var request = RunRequest(argv: [template, "Parent: \(id). \(task)"], cwd: cwd, name: name)
+        if let slash { request.on = String(parent[..<slash]) }
         request.parent = parent
         return request
     }
@@ -91,7 +99,8 @@ final class DelegateModel {
     enum Phase: Equatable {
         case idle
         case starting(String)
-        case ended(DelegateCommand.Outcome)
+        /// `task`: kept to copy when it isn't known to have arrived.
+        case ended(DelegateCommand.Outcome, task: String)
         case failed(String)
     }
 
@@ -122,12 +131,12 @@ final class DelegateModel {
             let started = try await session.run(DelegateCommand.request(
                 template: template, task: task, cwd: parent.foreground?.cwd ?? parent.cwd, name: nil, parent: parent.address))
             let outcome = DelegateCommand.Outcome(started, template: template)
-            phase = .ended(outcome)
+            phase = .ended(outcome, task: task)
             // It shows under the chat as a helper from here on; only a problem stays.
             if case .started = outcome {
                 Task {
                     try? await Task.sleep(for: .seconds(8))
-                    if phase == .ended(outcome) { phase = .idle }
+                    if phase == .ended(outcome, task: task) { phase = .idle }
                 }
             }
             return true
@@ -149,15 +158,20 @@ struct DelegateBar: View {
     @AppStorage("delegate.template") private var last = ""
 
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 0) {
             switch model.phase {
             case .starting(let name):
                 status { ProgressView().controlSize(.small) } text: { Text("Starting \(name)…") }
-            case .ended(let outcome):
+            case .ended(let outcome, let task):
                 status {
                     if case .started = outcome { Image(systemName: "checkmark.circle.fill") }
                     else { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
                 } text: { Text(outcome.text) } trailing: {
+                    if case .started = outcome {} else {
+                        Button("Copy Task") { copy(task) }
+                            .fontWeight(.semibold)
+                            .frame(minHeight: 36)
+                    }
                     Button("Open") {
                         model.dismiss()
                         NotificationCenter.default.post(name: RestartCommand.openTerminal, object: nil,
@@ -173,10 +187,25 @@ struct DelegateBar: View {
                     Text(reason)
                 } trailing: { dismissButton }
             case .idle:
-                if composing { choices }
+                EmptyView()
             }
+            // Also under an earlier result: Send would start the chosen one, so it shows.
+            if composing, !starting { choices }
         }
         .task(id: composing) { if composing { await model.load(session, last: last) } }
+    }
+
+    private var starting: Bool {
+        if case .starting = model.phase { true } else { false }
+    }
+
+    private func copy(_ text: String) {
+        #if os(iOS)
+        UIPasteboard.general.string = text
+        #else
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        #endif
     }
 
     @ViewBuilder private var choices: some View {
@@ -194,6 +223,14 @@ struct DelegateBar: View {
                 }
                 .scrollIndicators(.hidden)
                 .padding(.bottom, 6)
+                if let about = templates.first(where: { $0.name == model.template })?.description, !about.isEmpty {
+                    Text(about)
+                        .font(.caption)
+                        .foregroundStyle(palette.secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 6)
+                }
             }
         } else {
             status { ProgressView().controlSize(.small) } text: { Text("Loading agents…") }

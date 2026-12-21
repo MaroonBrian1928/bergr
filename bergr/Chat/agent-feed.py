@@ -1449,6 +1449,8 @@ def hc_messages(eid, text):
         if not m:
             return []
         body = m.group(2).strip()
+        if "</hc>" in body:
+            return []  # text between two envelopes: not one message from the first sender
         if not body:
             continue
         attrs = dict(HC_ATTR.findall(m.group(1)))

@@ -1182,7 +1182,7 @@ struct ChatView: View {
         if let session, terminal != nil {
             DelegateBar(model: delegating, composing: DelegateCommand.composing(draft), session: session, palette: palette)
         }
-        CommandSuggestions(commands: terminal == nil ? feed.commands : feed.commands + [DelegateCommand.command], draft: $draft, palette: palette)
+        CommandSuggestions(commands: terminal == nil ? feed.commands : DelegateCommand.adding(to: feed.commands), draft: $draft, palette: palette)
             .padding(.horizontal, 12)
         CompactChip(draft: $draft, palette: palette, fraction: feed.usage?.fraction, state: state, agent: agent)
         if agent == .claude, let newer = feed.newerAgent, newer != dismissedUpdate {
@@ -2082,6 +2082,9 @@ struct ChatView: View {
     /// The reply starts with `!`: the agents run it as a shell command.
     private var shellMode: Bool { draft.hasPrefix("!") && attachments.isEmpty }
 
+    /// The reply is Bergr's `/delegate`: it starts a helper instead of going to this agent.
+    private var delegateMode: Bool { session != nil && terminal != nil && DelegateCommand.task(sending: draft) != nil }
+
     private var inputBar: some View {
         let ready = (!draft.isBlank || !attachments.isEmpty) && canType
         return VStack(alignment: .leading, spacing: 0) {
@@ -2094,6 +2097,16 @@ struct ChatView: View {
                     .padding(.top, 10)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                     .accessibilityHint("Starts with an exclamation mark, so it runs as a shell command")
+            }
+            if delegateMode {
+                // Bergr's command, not one of the agent's: say where it goes.
+                Label("Starts a helper, not sent to \(agent.displayName)", systemImage: "person.2.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .accessibilityIdentifier("delegate-mode")
             }
             if let open = openCodexQuestion, !shellMode {
                 HStack(spacing: 8) {
@@ -2118,6 +2131,7 @@ struct ChatView: View {
             ComposerField(
                 text: $draft, placeholder: prompt,
                 textColor: PlatformColor(palette.text), placeholderColor: PlatformColor(palette.secondary),
+                command: delegateMode ? (DelegateCommand.name, PlatformColor(palette.accent)) : nil,
                 enabled: canType, onSubmit: { send() }
             ) { images in
                 for image in images where attachments.count < ChatAttachment.limit {

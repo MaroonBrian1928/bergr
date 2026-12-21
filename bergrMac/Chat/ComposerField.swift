@@ -31,18 +31,22 @@ struct ComposerField: View {
     let placeholder: String
     var textColor: PlatformColor
     var placeholderColor: PlatformColor
+    /// Bergr's own command at the start of the text. SwiftUI's field has one color for all of its
+    /// text, so on the Mac only the label above the field marks it.
+    var command: (name: String, color: PlatformColor)?
     var enabled = true
     var maxLines = 6
     var onSubmit: (() -> Void)?
     var onPasteImages: ([PlatformImage]) -> Void
 
     init(text: Binding<String>, placeholder: String, textColor: PlatformColor, placeholderColor: PlatformColor,
-         enabled: Bool = true, maxLines: Int = 6, onSubmit: (() -> Void)? = nil,
+         command: (name: String, color: PlatformColor)? = nil, enabled: Bool = true, maxLines: Int = 6, onSubmit: (() -> Void)? = nil,
          onPasteImages: @escaping ([PlatformImage]) -> Void) {
         _text = text
         self.placeholder = placeholder
         self.textColor = textColor
         self.placeholderColor = placeholderColor
+        self.command = command
         self.enabled = enabled
         self.maxLines = maxLines
         self.onSubmit = onSubmit

@@ -1543,7 +1543,8 @@ class HcMessages(Base):
         self.assertEqual(self.claude("<hc>something else happened</hc>")[0]["hc"], {"kind": "message"})
 
     def test_malformed_or_not_user_stays(self):
-        for text in ['<hc from="t1p">unfinished', 'see <hc>x</hc>', '<hc>a</hc> trailing words']:
+        for text in ['<hc from="t1p">unfinished', 'see <hc>x</hc>', '<hc>a</hc> trailing words',
+                     '<hc from="t1">done</hc>\nmy own reply\n<hc from="t2">ok</hc>']:
             self.assertFalse(self.claude(text), text)
             # Not recognised, but never hidden: the person can still read it.
             ns = load("claude", self.home)

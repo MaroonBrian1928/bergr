@@ -122,6 +122,16 @@ struct CommandSuggestions: View {
                     .font(.footnote)
                     .foregroundStyle(palette.secondary)
                     .lineLimit(1)
+                if command.name == DelegateCommand.name {
+                    // The app's own, among the agent's commands.
+                    Spacer(minLength: 0)
+                    Text("Bergr")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(palette.onAccent)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(palette.accent, in: Capsule())
+                }
             }
             .frame(maxWidth: .infinity, minHeight: PlatformMetrics.controlHeight, alignment: .leading)
             .padding(.horizontal, 16)

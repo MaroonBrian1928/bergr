@@ -9,6 +9,8 @@ struct ComposerField: UIViewRepresentable {
     let placeholder: String
     var textColor: UIColor
     var placeholderColor: UIColor
+    /// What the text starts with when it's Bergr's own command: drawn in this color, bold.
+    var command: (name: String, color: UIColor)?
     var enabled = true
     var maxLines = 6
     var onSubmit: (() -> Void)?
@@ -41,12 +43,35 @@ struct ComposerField: UIViewRepresentable {
         context.coordinator.parent = self
         if view.text != text { view.text = text }
         view.textColor = textColor
+        Self.markCommand(in: view, command: command, textColor: textColor)
         view.placeholder.text = placeholder
         view.placeholder.textColor = placeholderColor
         view.placeholder.isHidden = !text.isEmpty
         view.isEditable = enabled
         view.accessibilityLabel = placeholder
         view.onPasteImages = { onPasteImages($0) }
+    }
+
+    /// Colors the command at the start and nothing else. Not while an input method is composing:
+    /// changing attributes then ends the composition.
+    static func markCommand(in view: UITextView, command: (name: String, color: UIColor)?, textColor: UIColor) {
+        guard let view = view as? PastingTextView, view.markedTextRange == nil else { return }
+        // Ordinary replies are left alone.
+        guard command != nil || view.commandMarked else { return }
+        view.commandMarked = command != nil
+        let font = view.font ?? .preferredFont(forTextStyle: .body)
+        let plain: [NSAttributedString.Key: Any] = [.font: UIFont.preferredFont(forTextStyle: .body), .foregroundColor: textColor]
+        let storage = view.textStorage
+        storage.beginEditing()
+        storage.setAttributes(plain, range: NSRange(location: 0, length: storage.length))
+        if let command, view.text.hasPrefix(command.name) {
+            storage.addAttributes([.foregroundColor: command.color,
+                                   .font: UIFont.systemFont(ofSize: font.pointSize, weight: .semibold)],
+                                  range: NSRange(location: 0, length: (command.name as NSString).length))
+        }
+        storage.endEditing()
+        // What's typed next is plain again.
+        view.typingAttributes = plain
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView view: PastingTextView, context: Context) -> CGSize? {
@@ -68,6 +93,7 @@ struct ComposerField: UIViewRepresentable {
 
         func textViewDidChange(_ view: UITextView) {
             if parent.text != view.text { parent.text = view.text }
+            ComposerField.markCommand(in: view, command: parent.command, textColor: parent.textColor)
             (view as? PastingTextView)?.placeholder.isHidden = !view.text.isEmpty
             view.invalidateIntrinsicContentSize()
         }
@@ -78,6 +104,8 @@ struct ComposerField: UIViewRepresentable {
 final class PastingTextView: UITextView {
     var onPasteImages: (([UIImage]) -> Void)?
     let placeholder = UILabel()
+    /// Its text has a colored command (see `ComposerField.markCommand`).
+    var commandMarked = false
 
     override init(frame: CGRect, textContainer: NSTextContainer?) {
         super.init(frame: frame, textContainer: textContainer)

@@ -7,7 +7,7 @@ struct DelegateCommandTests {
     @Test func requestCarriesParentAndArgv() throws {
         let request = DelegateCommand.request(template: "codex-reviewer", task: "look; rm -rf x", cwd: "/src/app", name: nil, parent: "t3")
         let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(request)) as! [String: Any]
-        #expect(json["argv"] as? [String] == ["codex-reviewer", "look; rm -rf x"])
+        #expect(json["argv"] as? [String] == ["codex-reviewer", "Parent: t3. look; rm -rf x"])
         #expect(json["parent"] as? String == "t3")
         #expect(json["line"] == nil)
         #expect(json["on"] == nil)
@@ -18,6 +18,7 @@ struct DelegateCommandTests {
         let request = DelegateCommand.request(template: "w", task: "x", cwd: nil, name: "n", parent: "box/t7")
         #expect(request.on == "box")
         #expect(request.parent == "box/t7")
+        #expect(request.argv == ["w", "Parent: t7. x"])
     }
 
     private func terminal(_ firstMessage: String?) throws -> Terminal {
@@ -48,6 +49,19 @@ struct DelegateCommandTests {
         #expect(DelegateCommand.composing("/delegate "))
         #expect(DelegateCommand.composing("/delegate the tests"))
         #expect(!DelegateCommand.composing("/delegate") && !DelegateCommand.composing("the tests"))
+    }
+
+    @Test func listedFirstAndOnce() {
+        let theirs = [ChatFeed.Command(name: "/compact", description: ""), ChatFeed.Command(name: "/delegate", description: "theirs")]
+        #expect(DelegateCommand.adding(to: theirs).map(\.name) == ["/delegate", "/compact"])
+    }
+
+    @Test func introducedOnceAfterTheThemes() {
+        func shows(_ announced: Bool, _ machines: Bool, _ themes: Bool) -> Bool {
+            DelegateAnnouncement.shouldShow(announced: announced, hasMachines: machines, themesPending: themes)
+        }
+        #expect(shows(false, true, false))
+        #expect(!shows(true, true, false) && !shows(false, false, false) && !shows(false, true, true))
     }
 
     @Test func startAgentKeepsWhatIsTyped() {
