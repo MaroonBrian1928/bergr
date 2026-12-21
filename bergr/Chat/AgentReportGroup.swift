@@ -32,7 +32,10 @@ enum AgentReportGroups {
             case .agentMessage(let m) where m.kind == .report && !m.from.isEmpty:
                 if let first = run.first, first.message.from != m.from || first.message.name != m.name { close() }
                 run.append((item.id, m))
-            case .assistant(let text, _) where text.count <= shortReply:
+            case .assistant where run.isEmpty:
+                continue
+            // utf8 first: counting a long reply's characters on every redraw is slow.
+            case .assistant(let text, _) where text.utf8.count <= shortReply * 4 && text.count <= shortReply:
                 continue
             default:
                 close()

@@ -532,6 +532,10 @@ final class ChatFeed {
     /// Kept from the part cut off: the newest of each, so the tail still rebuilds the header.
     private static let snapshotMeta: Set<String> = ["usage", "models", "commands", "transcript", "statusline", "cwd", "version"]
 
+    /// Raise when agent-feed.py reads a conversation differently: a saved copy only continues from its
+    /// cursor, so what an older helper left out would stay missing. (2: messages between agents.)
+    nonisolated static let snapshotParser = 2
+
     /// The reset line, the newest of each meta line from what's cut, then the newest lines that
     /// fit in `limit` (not starting with a tool's output whose tool was cut).
     nonisolated static func trimmedLog(_ lines: [Data], limit: Int) -> [Data] {
@@ -585,7 +589,8 @@ final class ChatFeed {
         savedAt = .now
         let lines = log
         let tooBig = logBytes > Self.snapshotLimit
-        let head = (try? JSONSerialization.data(withJSONObject: ["session": cursor.session, "offset": cursor.offset])) ?? Data()
+        let head = (try? JSONSerialization.data(withJSONObject: ["session": cursor.session, "offset": cursor.offset,
+                                                                       "parser": Self.snapshotParser])) ?? Data()
         return Task.detached(priority: .utility) {
             let fm = FileManager.default
             let lines = tooBig ? Self.trimmedLog(lines, limit: Self.snapshotLimit) : lines
@@ -604,7 +609,8 @@ final class ChatFeed {
         let read = Task.detached(priority: .userInitiated) { () -> (Cursor?, [ChatEvent]) in
             guard let data = try? Data(contentsOf: url), let nl = data.firstIndex(of: 0x0A),
                   let head = try? JSONSerialization.jsonObject(with: data[..<nl]) as? [String: Any],
-                  let session = head["session"] as? String, let offset = (head["offset"] as? NSNumber)?.intValue
+                  let session = head["session"] as? String, let offset = (head["offset"] as? NSNumber)?.intValue,
+                  (head["parser"] as? NSNumber)?.intValue == Self.snapshotParser
             else { return (nil, []) }
             var splitter = ChatLineSplitter()
             let events = splitter.feed(data[(nl + 1)...]).compactMap { ChatEvent.parse(line: $0) }

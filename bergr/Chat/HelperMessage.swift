@@ -160,14 +160,18 @@ struct HelperMessageSheet: View {
 struct HelperMessageMenu: ViewModifier {
     let session: HostSession?
     let helper: Terminal
+    /// The Mac's table rows sit outside the screen's environment: they hold the sheet themselves.
     @State private var shown = false
+    @Environment(\.openHelperMessage) private var openMessage
 
     func body(content: Content) -> some View {
         // Only agents take a message: a plain shell would run it as a command.
         if let session, !helper.address.contains("/"), ChatAgent.detect(helper) != nil {
             content
                 .contextMenu {
-                    Button("Message", systemImage: "bubble.left") { shown = true }
+                    Button("Message", systemImage: "bubble.left") {
+                        if let openMessage { openMessage(HelperMessageRequest(session: session, helper: helper)) } else { shown = true }
+                    }
                 }
                 .sheet(isPresented: $shown) { HelperMessageSheet(session: session, helper: helper) }
         } else {

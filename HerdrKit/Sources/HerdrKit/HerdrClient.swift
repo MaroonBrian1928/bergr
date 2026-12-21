@@ -217,7 +217,8 @@ public actor HerdrClient {
         }
         // Not hello, and not a call whose answer waits for work on the machine (a command run):
         // only the line's own delay belongs in the estimate.
-        if method != "hello", method != "machine.exec", elapsed < .seconds(10) { record(elapsed) }
+        // (terminal.send and terminal.run wait for the program to take the text.)
+        if !["hello", "machine.exec", "terminal.send", "terminal.run"].contains(method), elapsed < .seconds(10) { record(elapsed) }
         return result
     }
 

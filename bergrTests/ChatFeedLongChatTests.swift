@@ -27,6 +27,31 @@ struct ChatFeedLongChatTests {
         return lines
     }
 
+    @Test func copyFromAnOlderParserIsReadAgain() async throws {
+        let key = "test-parser-\(UUID().uuidString)"
+        let url = try #require(ChatFeed.snapshotURL(key))
+        defer { try? FileManager.default.removeItem(at: url) }
+        let live = ChatFeed()
+        live.snapshotKey = key
+        await live.ingest(lines: [line(["t": "reset", "session": "s.jsonl"]),
+                                  line(["t": "msg", "id": "u1", "role": "user", "text": "hi"]),
+                                  line(["t": "ping"]), line(["t": "cursor", "session": "s.jsonl", "offset": 10])])
+        await live.saveSnapshot(now: true)?.value
+        let current = ChatFeed()
+        current.snapshotKey = key
+        await current.restoreSnapshot()
+        #expect(current.items.count == 1)
+
+        let saved = try String(contentsOf: url, encoding: .utf8)
+        let old = saved.replacingOccurrences(of: "\"parser\":\(ChatFeed.snapshotParser)", with: "\"parser\":1")
+        #expect(old != saved)
+        try old.write(to: url, atomically: true, encoding: .utf8)
+        let after = ChatFeed()
+        after.snapshotKey = key
+        await after.restoreSnapshot()
+        #expect(after.items.isEmpty)
+    }
+
     @Test func longChatKeepsABoundedSnapshotThatRestoresAndStaysPut() async throws {
         let key = "test-long-\(UUID().uuidString)"
         let url = try #require(ChatFeed.snapshotURL(key))

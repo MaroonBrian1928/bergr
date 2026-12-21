@@ -23,7 +23,7 @@
 #                                                             upsert; Claude's auto mode blocked this
 #                                                             call ("retried" once the same call ran again)
 #       A user msg may carry "hc":{"kind":"task"|"report"|"note"|"message","from","name",..}: a
-#       message herdr-core's hc pasted in as one <hc …>…</hc> envelope (text is its inside; display only)
+#       message herdr-core's hc pasted in as an <hc …>…</hc> envelope (text is its inside; display only)
 #   {"t":"ping"}                                              right after the backlog (caught up),
 #                                                             then after 15 s of nothing else sent
 #   {"t":"none"}                                              no conversation found (yet)
@@ -755,7 +755,8 @@ def open_contained(path, root):
     opened file must be the one the checked path names (no swap between check and open)."""
     if not contained(path, root):
         raise OSError("outside its folder: " + path)
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    # O_BINARY: without it Windows translates line ends, and the byte offsets go wrong.
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
     try:
         st, want = os.fstat(fd), os.lstat(path)
         if (st.st_dev, st.st_ino) != (want.st_dev, want.st_ino) or not contained(path, root):
@@ -1111,9 +1112,9 @@ class Claude:
                 and (att.get("origin") or {}).get("kind", "human") == "human":
             text = att.get("prompt")
             yield from self.unqueue(text)
-            hc = hc_message((d.get("uuid") or str(id(d))) + ".0", text)
+            hc = hc_messages((d.get("uuid") or str(id(d))) + ".0", text)
             if hc:
-                yield hc
+                yield from hc
                 return
             text = user_text(text) if isinstance(text, str) else None
             if text and text.strip():
@@ -1186,9 +1187,9 @@ class Claude:
             if t == "text":
                 text = block.get("text") or ""
                 if kind == "user":
-                    hc = hc_message(bid, text)
+                    hc = hc_messages(bid, text)
                     if hc:
-                        yield hc
+                        yield from hc
                         continue
                     shell = shell_text(text)
                     if shell and shell[0] != "shell":
@@ -1418,47 +1419,55 @@ def shell_text(text):
 PASTED = re.compile(r'</?pasted_content(?:\s+id="[^"]*")?>\n?')
 
 
+HC_OPEN = r'<hc(?:\s+(?:from|reach)="[^"<>]*")*\s*>'
 HC_ENVELOPE = re.compile(r'\A<hc((?:\s+(?:from|reach)="[^"<>]*")*)\s*>(.*)</hc>\Z', re.S)
+HC_BETWEEN = re.compile(r'(?<=</hc>)\s*(?=' + HC_OPEN + ')')
 HC_ATTR = re.compile(r'(from|reach)="([^"<>]*)"')
-HC_NOTE = re.compile(r"\A(\S+)(?: (.+?))? (?:is )?(blocked|exited|finished|done|stuck|waiting|failed|idle)"
+HC_NOTE = re.compile(r"\A((?:[\w.-]+/)?t\d[0-9a-z]*)(?: (\S+))? (?:is )?(blocked|exited|finished|done|stuck|waiting|failed|idle)"
                      r"(?: \(([^)]*)\))?\.?(?:\s+(.*))?\Z", re.S)
 HC_TRAILER = re.compile(r"\s*(?:Read|See): hc read \S+\s*\Z")
 
 
-def hc_message(eid, text):
-    """herdr-core's hc pastes agent-to-agent messages into an agent's input as one
-    <hc from="id name" reach="..">…</hc> envelope. Only an incoming user-message record that is
-    exactly one complete envelope counts; anything else stays as it is. Returns the user msg event
-    with the envelope's inner text and an "hc" field (older apps show it as plain text). kind: task
-    (has reach), report (from, no reach), note (a status line about a child) or message (unsure).
-    The sender is as claimed; reach/Read hints are never acted on."""
-    if not isinstance(text, str):
-        return None
+def hc_messages(eid, text):
+    """herdr-core's hc pastes agent-to-agent messages into an agent's input as
+    <hc from="id name" reach="..">…</hc> envelopes, one or several after each other. Only an incoming
+    user-message record made of nothing but complete envelopes counts; for anything else the list is
+    empty. Claude Code wraps a paste of several lines in <pasted_content> tags: those go first.
+    Each is a user msg event with the envelope's inner text and an "hc" field (older apps show it as
+    plain text). kind: task (has reach), report (from, no reach), note (a status line about a child)
+    or message (unsure). The sender is as claimed; reach/Read hints are never acted on."""
+    if not isinstance(text, str) or "<hc" not in text:
+        return []
+    if "<pasted_content" in text:
+        text = PASTED.sub("", text)
     s = text.strip()
-    m = HC_ENVELOPE.match(s)
-    if not m or "<hc" in m.group(2) or "</hc>" in m.group(2) or "```" in s:
-        return None
-    attrs = dict(HC_ATTR.findall(m.group(1)))
-    body = m.group(2).strip()
-    if not body:
-        return None
-    hc = {"kind": "message"}
-    if attrs.get("from"):
-        who = attrs["from"].split(None, 1)
-        if not who:
-            return None
-        hc.update(kind="task" if "reach" in attrs else "report", **{"from": who[0]},
-                  name=who[1] if len(who) > 1 else "")
-    else:
-        n = HC_NOTE.match(body)
-        if n:
-            rest = n.group(5) or ""
-            last = ""
-            if rest.startswith("Last lines:"):
-                last = HC_TRAILER.sub("", rest[len("Last lines:"):]).strip()
-            hc.update(kind="note", **{"from": n.group(1)}, name=n.group(2) or "", state=n.group(3),
-                      detail=n.group(4) or "", last=last)
-    return {"t": "msg", "id": eid, "role": "user", "text": body, "hc": hc}
+    if not HC_ENVELOPE.match(s):
+        return []
+    events = []
+    for part in HC_BETWEEN.split(s):
+        m = HC_ENVELOPE.match(part.strip())
+        if not m:
+            return []
+        body = m.group(2).strip()
+        if not body:
+            continue
+        attrs = dict(HC_ATTR.findall(m.group(1)))
+        who = (attrs.get("from") or "").split(None, 1)
+        hc = {"kind": "message"}
+        if who:
+            hc.update(kind="task" if "reach" in attrs else "report", **{"from": who[0]},
+                      name=who[1] if len(who) > 1 else "")
+        elif "from" not in attrs:
+            n = HC_NOTE.match(body)
+            if n:
+                rest = HC_TRAILER.sub("", " " + (n.group(5) or "")).strip()
+                if rest.startswith("Last lines:"):
+                    rest = rest[len("Last lines:"):].strip()
+                hc.update(kind="note", **{"from": n.group(1)}, name=n.group(2) or "", state=n.group(3),
+                          detail=n.group(4) or "", last=rest)
+        events.append({"t": "msg", "id": eid if not events else f"{eid}-hc{len(events)}", "role": "user",
+                       "text": body, "hc": hc})
+    return events
 
 
 def user_text(text):
@@ -1475,6 +1484,10 @@ def user_text(text):
         if "<command-args>" in s:
             args = s.split("<command-args>", 1)[1].split("</command-args>", 1)[0]
         return (name + " " + args).strip()
+    # An hc message that isn't whole envelopes (cut short, or typed around) shows as it is: hiding it
+    # made the agent seem to speak first.
+    if re.match(HC_OPEN, s):
+        return text
     if s.startswith("<") or s.startswith("[Request interrupted") or s.startswith("# AGENTS.md") \
             or s.startswith("Caveat:"):
         return None
@@ -1744,9 +1757,9 @@ class Codex:
                             yield dict(original, answer=reply["answer"])
                         yield {"t": "msg", "id": f"{pid}-answer{i}", "role": "user", "text": reply["answer"]}
                     return
-                hc = hc_message(pid, text)
+                hc = hc_messages(pid, text)
                 if hc:
-                    yield hc
+                    yield from hc
                     return
                 shell = shell_text(text)
                 if shell and shell[0] == "shell":
@@ -2117,9 +2130,9 @@ class Antigravity:
         payload = payload or b""
         if kind == 14:
             text = pb_str(payload, 19, 2)
-            hc = hc_message(f"s{idx}", agy_request(text))
+            hc = hc_messages(f"s{idx}", agy_request(text))
             if hc:
-                yield hc
+                yield from hc
             elif text.strip():
                 yield {"t": "msg", "id": f"s{idx}", "role": "user", "text": text}
         elif kind == 15:
@@ -2136,9 +2149,9 @@ class Antigravity:
         kind, text = d.get("type"), d.get("content")
         if kind == "USER_INPUT":
             text = agy_request(text or "")
-            hc = hc_message(f"s{idx}", text)
+            hc = hc_messages(f"s{idx}", text)
             if hc:
-                yield hc
+                yield from hc
             elif text.strip():
                 yield {"t": "msg", "id": f"s{idx}", "role": "user", "text": text}
         elif kind == "PLANNER_RESPONSE":

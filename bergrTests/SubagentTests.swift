@@ -43,7 +43,7 @@ struct SubagentTests {
         feed.applySubagent(event("a"))
         feed.applySubagent(event("b"))
         feed.applySubagent(event("c", state: "done"))
-        #expect(SubagentGroup.title(feed.subagents) == "3 sub-agents · running")
+        #expect(SubagentGroup.title(feed.subagents) == "3 sub-agents · 2 running")
         feed.applySubagent(event("a", state: "done"))
         feed.applySubagent(event("b", state: "failed"))
         #expect(SubagentGroup.title(feed.subagents) == "3 sub-agents")

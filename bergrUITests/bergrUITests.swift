@@ -7,6 +7,17 @@ func demoRowID(_ address: String) -> String {
     return "demo-\(machine)/\(address)"
 }
 
+/// Taps an Agents row, first scrolling it clear of the search field that floats over the list's end.
+@MainActor
+func openDemoRow(_ address: String, in app: XCUIApplication) {
+    let row = app.descendants(matching: .any)[demoRowID(address)].firstMatch
+    _ = row.waitForExistence(timeout: 15)
+    let limit = app.frame.maxY - 160
+    for _ in 0..<4 where !row.exists || row.frame.maxY > limit { app.swipeUp() }
+    XCTAssertTrue(row.waitForExistence(timeout: 5))
+    row.tap()
+}
+
 /// Walks through the demo machine. Set BERGR_SHOTS (TEST_RUNNER_BERGR_SHOTS for xcodebuild)
 /// to a folder to also save screenshots there, e.g. for the App Store.
 final class DemoTourTests: XCTestCase {

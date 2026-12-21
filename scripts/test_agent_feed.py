@@ -967,9 +967,10 @@ class SubagentThread(Base):
         self.assertFalse(ns["contained"](link, root))
         self.assertEqual(ns["Tail"](link, root).lines(), [])
 
-    def test_hc_sender_of_only_spaces_is_not_an_envelope(self):
+    def test_hc_sender_of_only_spaces_is_unknown(self):
         ns = load("claude", self.home)
-        self.assertIsNone(ns["hc_message"]("e1", '<hc from="   ">hello</hc>'))
+        ev = ns["hc_messages"]("e1", '<hc from="   ">hello</hc>')
+        self.assertEqual([e["hc"] for e in ev], [{"kind": "message"}])
 
     def test_has_no_subagents_of_its_own(self):
         _, src = self.source("a1b2")
@@ -1542,10 +1543,32 @@ class HcMessages(Base):
         self.assertEqual(self.claude("<hc>something else happened</hc>")[0]["hc"], {"kind": "message"})
 
     def test_malformed_or_not_user_stays(self):
-        for text in ['<hc from="t1p">unfinished', 'see <hc>x</hc>', '<hc>a</hc> and <hc>b</hc>',
-                     '<hc>```\ncode\n```</hc>']:
+        for text in ['<hc from="t1p">unfinished', 'see <hc>x</hc>', '<hc>a</hc> trailing words']:
             self.assertFalse(self.claude(text), text)
+            # Not recognised, but never hidden: the person can still read it.
+            ns = load("claude", self.home)
+            shown = list(ns["Claude"]().parse({"type": "user", "uuid": "u1", "message": {"content": text}}))
+            self.assertEqual([e["text"] for e in shown if e["t"] == "msg"], [text])
         self.assertFalse(self.claude(TASK, kind="assistant"))
+
+    def test_wrapped_paste_is_still_a_task(self):
+        # How Claude Code records a paste of several lines.
+        evs = self.claude('\n\n<pasted_content id="8b68">\n' + TASK + '\n</pasted_content id="8b68">')
+        self.assertEqual([(e["hc"]["kind"], e["hc"]["from"], e["text"]) for e in evs],
+                         [("task", "t1p", "Check the widget tests.\nReport back.")])
+
+    def test_several_envelopes_in_one_record(self):
+        evs = self.claude(NOTE_EXIT + "\n" + NOTE_BLOCK + '<hc from="t7 review">Done.</hc>')
+        self.assertEqual([e["hc"]["from"] for e in evs], ["t1v", "t22", "t7"])
+        self.assertEqual(len({e["id"] for e in evs}), 3)
+
+    def test_code_and_quoted_tags_inside_a_report(self):
+        for body in ["Fix:\n```\nx = 1\n```", "The <hc> tag is parsed twice."]:
+            evs = self.claude('<hc from="t7 review">' + body + "</hc>")
+            self.assertEqual([(e["hc"]["kind"], e["text"]) for e in evs], [("report", body)])
+
+    def test_prose_is_not_a_status_note(self):
+        self.assertEqual(self.claude("<hc>I am done</hc>")[0]["hc"], {"kind": "message"})
 
     def test_codex_task(self):
         ns = load("codex", self.home)

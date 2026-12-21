@@ -55,9 +55,6 @@ struct SubagentThreadSource {
 
 extension EnvironmentValues {
     @Entry var subagentThreadSource: SubagentThreadSource?
-    /// Opens a sub-agent's thread in a sheet held by a stable ancestor (the Agents screen), so the
-    /// sheet stays when the row that opened it goes (the sub-agent finished).
-    @Entry var openSubagentThread: (@MainActor (SubagentThreadRequest) -> Void)?
 }
 
 /// A sub-agent thread to show: where to read it and which sub-agent. Its id doesn't change while

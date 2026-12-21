@@ -87,7 +87,6 @@ struct AgentsView: View {
     @State private var searchModel = TranscriptSearchModel()
     @State private var digest = AwayDigestModel()
     @State private var showingMigration = false
-    @State private var readingThread: SubagentThreadRequest?
     @AppStorage("bergr.directBanner.dismissed") private var dismissedBanner = ""
     @AppStorage(LinkedMachines.showKey) private var showLinked = true
     @AppStorage(LinkedMachines.hiddenKey) private var hiddenLinked = ""
@@ -151,9 +150,7 @@ struct AgentsView: View {
         .sheet(isPresented: $showingMigration) {
             DirectMigrationSheet(store: hosts, sessions: sessions, keys: keys)
         }
-        // Held here, not in the sub-agent's row: that row goes when the sub-agent finishes.
-        .environment(\.openSubagentThread) { readingThread = $0 }
-        .sheet(item: $readingThread) { SubagentThreadSheet(source: $0.source, agent: $0.agent) }
+        .rowSheets()
         .searchable(text: $searchText, prompt: "Search conversations")
         .onSubmit(of: .search) {
             searchModel.search(searchText, machines: hosts.hosts.map { ($0, sessions.session(for: $0)) })
@@ -501,7 +498,7 @@ struct HelperRows: View {
     let open: (Terminal) -> Void
 
     var body: some View {
-        // No "N helpers running" header: the indented arrow rows already say it.
+        // No "N helpers running" header: the indented rows already say it.
         VStack(alignment: .leading, spacing: 0) {
             ForEach(helpers) { helper in
                 Button { open(helper) } label: {

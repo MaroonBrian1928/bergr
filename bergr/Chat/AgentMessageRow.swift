@@ -19,8 +19,8 @@ struct AgentMessage: Equatable, Sendable {
 
     init(kind: Kind, from: String, name: String = "", text: String, state: String = "", detail: String = "", last: String = "") {
         self.kind = kind
-        // Only core's id alphabet counts as an id (t1, t1p, t22).
-        self.from = from.range(of: #"^[a-z0-9]{1,24}$"#, options: .regularExpression) != nil ? from : ""
+        // Only core's id alphabet counts as an id (t1, t1p, t22), on a linked machine too (box/t7).
+        self.from = from.range(of: #"^([A-Za-z0-9_.-]{1,32}/)?[a-z0-9]{1,24}$"#, options: .regularExpression) != nil ? from : ""
         self.name = Self.clean(name); self.text = text
         self.state = Self.clean(state); self.detail = Self.clean(detail); self.last = last
     }
@@ -172,7 +172,7 @@ struct BlockedChildBar: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 0) {
             if entries.count > 1 {
                 Text("\(entries.count) helpers need you").font(.caption.weight(.semibold)).foregroundStyle(palette.secondary)
             }
@@ -186,9 +186,8 @@ struct BlockedChildBar: View {
                     }
                     .font(.footnote)
                     .foregroundStyle(palette.secondary)
-                    .frame(minHeight: 26)
-                    // Compact row, full-size tap target.
-                    .contentShape(Rectangle().inset(by: -9))
+                    .frame(minHeight: 36)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .disabled(!live)

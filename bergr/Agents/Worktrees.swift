@@ -183,7 +183,7 @@ enum Worktrees {
                           isLinkedWorktree: norm(lines[1]) != norm(lines[2]))
     }
 
-    /// The secondary text of a row: `feature/x` or `feature/x · worktree`.
+    /// The secondary text of a row: `Branch feature/x` or `Worktree, branch feature/x`.
     /// Spelled out, since a bare branch glyph didn't say what the line was.
     static func rowText(_ info: BranchInfo) -> String {
         let branch = info.label == "detached" ? "no branch (detached)" : "branch \(info.label)"

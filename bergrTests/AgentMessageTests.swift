@@ -23,6 +23,7 @@ struct AgentMessageTests {
     @Test func labelsAreSanitized() {
         let m = AgentMessage(kind: .report, from: "T7;rm", name: "re\u{202E}view\u{0007}", text: "x")
         #expect(m.from == "" && m.name == "review")
+        #expect(AgentMessage(kind: .report, from: "box/t7", name: "", text: "x").from == "box/t7")
     }
 
     @Test func feedTurnsEnvelopesIntoRows() {

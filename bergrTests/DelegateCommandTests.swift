@@ -44,8 +44,33 @@ struct DelegateCommandTests {
         #expect(outcome.text == "Started w · t26, couldn't confirm the task arrived")
     }
 
-    @Test func trigger() {
-        #expect(DelegateCommand.triggered("/delegate "))
-        #expect(!DelegateCommand.triggered("/delegate the tests"))
+    @Test func barShowsWhileTheTaskIsTyped() {
+        #expect(DelegateCommand.composing("/delegate "))
+        #expect(DelegateCommand.composing("/delegate the tests"))
+        #expect(!DelegateCommand.composing("/delegate") && !DelegateCommand.composing("the tests"))
+    }
+
+    @Test func startAgentKeepsWhatIsTyped() {
+        #expect(DelegateCommand.starting(from: "") == "/delegate ")
+        #expect(DelegateCommand.starting(from: "fix it") == "/delegate fix it")
+        #expect(DelegateCommand.starting(from: "/delegate fix it") == "/delegate fix it")
+    }
+
+    @Test func prefersTheLastUsedThenAWorker() {
+        #expect(DelegateCommand.preferred(["a", "x-worker", "z"], last: "z") == "z")
+        #expect(DelegateCommand.preferred(["a", "x-worker", "z"], last: "gone") == "x-worker")
+        #expect(DelegateCommand.preferred([], last: "z") == nil)
+    }
+
+    @Test func sendingTheCommandGivesItsTask() {
+        #expect(DelegateCommand.task(sending: "/delegate") == "")
+        #expect(DelegateCommand.task(sending: "/delegate fix the tests\nthen report") == "fix the tests\nthen report")
+        #expect(DelegateCommand.task(sending: "/delegates") == nil)
+        #expect(DelegateCommand.task(sending: "please /delegate this") == nil)
+    }
+
+    @Test func aDroppedLineMayHaveStartedIt() {
+        #expect(DelegateCommand.failure(HerdrError.connectionClosed).contains("may have started"))
+        #expect(DelegateCommand.failure(HerdrError.rpc(code: 1, message: "no template", kind: nil, hint: nil)) == "no template")
     }
 }

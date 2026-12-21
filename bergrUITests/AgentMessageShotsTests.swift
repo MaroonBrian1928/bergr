@@ -9,11 +9,7 @@ final class AgentMessageShotsTests: XCTestCase {
             app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-bergr.demo", "YES",
                                     "-appearance", appearance, "-bergr.demoAgentMessages", "YES"]
             app.launch()
-            let helper = app.descendants(matching: .any)[demoRowID("t21")].firstMatch
-            _ = helper.waitForExistence(timeout: 15)
-            for _ in 0..<4 where !helper.isHittable { app.swipeUp() }  // the Windows machine is last
-            XCTAssertTrue(helper.waitForExistence(timeout: 5))
-            helper.tap()
+            openDemoRow("t21", in: app)
             XCTAssertTrue(app.descendants(matching: .any)["agent-msg-task"].firstMatch.waitForExistence(timeout: 15),
                           "the task row shows")
             XCTAssertTrue(app.descendants(matching: .any)["blocked-child-t9"].firstMatch.exists, "the blocked bar shows")

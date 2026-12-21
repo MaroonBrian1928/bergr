@@ -34,7 +34,9 @@ struct ChatView: View {
     @State private var showingChanges = false
     @State private var showingFiles = false
     @State private var showingHandOff = false
-    @State private var showingDelegate = false
+    /// `/delegate`: which agent, and how starting it went (see `DelegateBar`).
+    @State private var delegating = DelegateModel()
+    @AppStorage("delegate.template") private var delegateTemplate = ""
     /// Opened from the limit bar (the agent is out of usage), not the ⋯ menu.
     @State private var handOffAtLimit = false
     @State private var openedFile: FileRef?
@@ -193,6 +195,7 @@ struct ChatView: View {
         #endif
         conversationLayer
         .environment(\.subagentThreadSource, session.flatMap { s in terminal.map { SubagentThreadSource(session: s, address: $0.address) } })
+        .rowSheets()
         .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded() } action: { chatHeight = $0 }
         // Over the conversation, not in the bar below it: showing it mustn't move the list (which
         // would change the distance to the bottom and hide it again, over and over).
@@ -336,10 +339,6 @@ struct ChatView: View {
                 }
             }
         }
-        .delegateSheet(isPresented: $showingDelegate, session: session, terminal: terminal)
-        .onChange(of: draft) { _, now in
-            if terminal != nil, DelegateCommand.triggered(now) { draft = ""; showingDelegate = true }
-        }
         .sheet(isPresented: $showingHandOff) {
             if let session, let terminal {
                 HandOffSheet(session: session, from: agent, folder: feed.agentFolder ?? terminal.foreground?.cwd ?? terminal.cwd,
@@ -472,13 +471,14 @@ struct ChatView: View {
     }
 
     private func conversationContent() -> some View {
-        let allRows = rows
+        let reports = AgentReportGroups.group(feed.items, searching: search != nil)
+        let allRows = rows(hiding: reports.hidden)
         let all = shownRows(allRows)
         let state = self.state
         let canType = self.canType
         // Running ones show at the bottom, under the working line; finished ones stay with the step that started them.
         let tools = ToolContext(liveRunID: liveRunID, agents: feed.subagents.filter { $0.state != .running },
-                                lastRowID: allRows.last?.id)
+                                lastRowID: allRows.last?.id, earlierReports: reports.earlier)
         let loose = search == nil ? looseSubagents : []
         let hidden = search == nil ? max(0, all.count - rowLimit) : 0
         let shown = hidden > 0 ? Array(all.suffix(rowLimit)) : all
@@ -624,7 +624,7 @@ struct ChatView: View {
         .onChange(of: feed.items.count) { if bounce.tripped { bounce.reset() } }
         // Returning to where the chat was left: its rows arrive after it shows (and its height may
         // not change on the way), so go there once they're in and laid out.
-        .onChange(of: lastItemMark) {
+        .onChange(of: returnTo == nil ? nil : lastItemMark) {
             guard returnTo != nil, search == nil, opening.holds(settled: feed.settled) else { return }
             scrollToOpening()
             Task { @MainActor in
@@ -998,7 +998,7 @@ struct ChatView: View {
             canBrowse: canBrowse,
             files: { showingFiles = true },
             handOff: canHandOff ? { handOffAtLimit = limitReset != nil; showingHandOff = true } : nil,
-            delegate: session != nil && terminal != nil ? { showingDelegate = true } : nil,
+            delegate: session != nil && terminal != nil ? { draft = DelegateCommand.starting(from: draft) } : nil,
             info: { onInfo?() })
     }
 
@@ -1178,6 +1178,9 @@ struct ChatView: View {
                                                     userInfo: ["host": session.host.id, "address": child])
                 }, palette: palette)
             }
+        }
+        if let session, terminal != nil {
+            DelegateBar(model: delegating, composing: DelegateCommand.composing(draft), session: session, palette: palette)
         }
         CommandSuggestions(commands: terminal == nil ? feed.commands : feed.commands + [DelegateCommand.command], draft: $draft, palette: palette)
             .padding(.horizontal, 12)
@@ -1680,10 +1683,9 @@ struct ChatView: View {
         return terminal?.status?.msg ?? terminal?.status?.title
     }
 
-    private var rows: [Row] {
+    private func rows(hiding reportsHidden: Set<String>) -> [Row] {
         var rows: [Row] = []
         var run: [ChatFeed.Item] = []
-        let reportsHidden = AgentReportGroups.group(feed.items, searching: search != nil).hidden
         for item in feed.items where !reportsHidden.contains(item.id) {
             if case .tool = item.kind {
                 run.append(item)
@@ -1709,7 +1711,10 @@ struct ChatView: View {
         let agents: [ChatFeed.SubagentInfo]
         let lastRowID: String?
         let started: Set<String>
-        init(liveRunID: String?, agents: [ChatFeed.SubagentInfo], lastRowID: String?) {
+        /// The latest report's item id → the earlier ones of its group.
+        let earlierReports: [String: [AgentMessage]]
+        init(liveRunID: String?, agents: [ChatFeed.SubagentInfo], lastRowID: String?, earlierReports: [String: [AgentMessage]]) {
+            self.earlierReports = earlierReports
             self.liveRunID = liveRunID
             self.agents = agents
             self.lastRowID = lastRowID
@@ -1765,7 +1770,7 @@ struct ChatView: View {
         case .item(let item):
             switch item.kind {
             case .agentMessage(let m) where m.kind == .report:
-                key.earlierReports = AgentReportGroups.group(feed.items, searching: search != nil).earlier[item.id] ?? []
+                key.earlierReports = tools.earlierReports[item.id] ?? []
                 if !key.earlierReports.isEmpty, let session, let own = terminal?.address {
                     key.reportStatus = session.host.isDemo ? DemoChat.reportStatus(m.from)
                         : AgentReportGroups.liveStatus(m.from, ownAddress: own, in: session.terminals)
@@ -2341,6 +2346,21 @@ struct ChatView: View {
     /// `interrupting`: stop the agent first (Esc), then send, instead of queueing behind its work.
     private func send(interrupting: Bool = false) {
         var text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Bergr's own command: starts a helper, never typed to the agent.
+        if let session, let terminal, let task = DelegateCommand.task(sending: text) {
+            // Nothing to do yet: the bar shows the agents while the task is typed.
+            guard !task.isEmpty else { draft = DelegateCommand.name + " "; return }
+            guard attachments.isEmpty else { sendError = "A helper can't be given images. Remove them, then send again."; return }
+            if case .starting = delegating.phase { return }
+            draft = ""
+            sendError = nil
+            sent += 1
+            Task {
+                let started = await delegating.start(task: task, session: session, parent: terminal, last: delegateTemplate)
+                if !started, draft.isEmpty { draft = DelegateCommand.name + " " + task }
+            }
+            return
+        }
         // A shell command as the agents record it: `!` then the command, no space between
         // (else the sent bubble never matches the conversation and stays "Not delivered").
         if text.hasPrefix("!"), attachments.isEmpty {
@@ -2446,7 +2466,7 @@ struct UserBubble: View {
 }
 
 /// Sub-agents the agent started: a line like a folded tool run, "name · what it said · N steps" with
-/// a spinner, check or red mark. Several fold into "3 sub-agents (2 running)", opening to each.
+/// a spinner, check or red mark. Several fold into "3 sub-agents · 2 running", opening to each.
 /// A sub-agent's line opens its own thread (`SubagentThreadView`) where the chat set a source.
 struct SubagentGroup: View {
     let agents: [ChatFeed.SubagentInfo]
@@ -2468,7 +2488,7 @@ struct SubagentGroup: View {
         if others > 0 { parts.append("\(others) sub-agent\(others == 1 ? "" : "s")") }
         if shells > 0 { parts.append("\(shells) background command\(shells == 1 ? "" : "s")") }
         var text = parts.joined(separator: ", ")
-        if running > 0 { text += " · running" }
+        if running > 0 { text += running == agents.count ? " · running" : " · \(running) running" }
         return text
     }
 
@@ -2481,9 +2501,9 @@ struct SubagentGroup: View {
                     withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.35)) { open.toggle() }
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: agents.allSatisfy(\.isShell) ? "terminal" : "person.2.badge.gearshape")
+                        Image(systemName: agents.allSatisfy(\.isShell) ? "terminal" : "person.2.fill")
                             .font(.caption)
-                            .frame(width: 14)
+                            .frame(width: 20)
                         Text(Self.title(agents))
                             .font(.footnote.weight(.semibold))
                             .lineLimit(1)
@@ -2495,18 +2515,16 @@ struct SubagentGroup: View {
                             ProgressView().controlSize(.mini).frame(width: 16)
                         }
                     }
-                    .frame(minHeight: 24)
-                    // Short row, full-size tap target.
-                    .contentShape(Rectangle().inset(by: -10))
+                    .frame(minHeight: 32)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(Self.title(agents))
                 .accessibilityHint(open ? "Hides the sub-agents" : "Shows each sub-agent")
                 if open {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 0) {
                         ForEach(agents) { SubagentLine(agent: $0, palette: palette) }
                     }
-                    .padding(.top, 4)
                     .transition(.opacity)
                 }
             }
@@ -2523,6 +2541,7 @@ private struct SubagentLine: View {
     @State private var showOutput = false
     @State private var reading = false
     @Environment(\.subagentThreadSource) private var threadSource
+    @Environment(\.openSubagentThread) private var openThread
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private func detail(now: Date) -> String {
@@ -2547,7 +2566,11 @@ private struct SubagentLine: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Button {
-                if !agent.isShell, threadSource != nil { reading = true; return }
+                if !agent.isShell, let threadSource {
+                    // The screen holds the sheet: this line goes when the sub-agent finishes.
+                    if let openThread { openThread(SubagentThreadRequest(source: threadSource, agent: agent)) } else { reading = true }
+                    return
+                }
                 guard agent.isShell, !agent.output.isEmpty else { return }
                 withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .smooth(duration: 0.35)) { showOutput.toggle() }
             } label: {
@@ -2579,9 +2602,9 @@ private struct SubagentLine: View {
 
     private func line(detail: String, now: Date) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: agent.isShell ? "terminal" : "person.2.badge.gearshape")
+            Image(systemName: agent.isShell ? "terminal" : "person.2.fill")
                 .font(.caption)
-                .frame(width: 14)
+                .frame(width: 20)
             (Text(agent.name).fontWeight(.semibold) + Text(detail))
                 .font(.footnote)
                 .lineLimit(1)
@@ -2602,8 +2625,9 @@ private struct SubagentLine: View {
             }
             .frame(minWidth: 16)
         }
-        .frame(minHeight: 24)
-        .contentShape(Rectangle().inset(by: -10))
+        // Rows touch, their tap areas don't overlap: a tap never opens the neighbour.
+        .frame(minHeight: 32)
+        .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(agent.isShell ? "Background command" : "Sub-agent") \(agent.name), \(agent.state.rawValue)\(detail)")
     }
@@ -4195,7 +4219,7 @@ struct ChatHelperRows: View {
     var session: HostSession? = nil
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(helpers) { helper in
                 Button {
                     guard let host else { return }
@@ -4212,8 +4236,8 @@ struct ChatHelperRows: View {
                         Text("· " + HelperRows.status(helper)).font(.footnote).lineLimit(1)
                     }
                     .foregroundStyle(palette.secondary)
-                    .frame(minHeight: 24)
-                    .contentShape(Rectangle().inset(by: -10))
+                    .frame(minHeight: 32)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("helper-" + helper.address)

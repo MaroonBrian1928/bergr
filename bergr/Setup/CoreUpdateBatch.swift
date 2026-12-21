@@ -88,8 +88,8 @@ struct CoreUpdateBatch: Equatable {
 /// The Agents list row standing in for one banner per machine.
 struct CoreUpdateAllRow: View {
     let sessions: [HostSession]
-    @State private var batch: CoreUpdateBatch?
     @AppStorage("coreUpdate.dismissed") private var dismissed = ""
+    @Environment(\.openCoreUpdate) private var openUpdate
     private let updates = CoreUpdates.shared
 
     var body: some View {
@@ -103,9 +103,10 @@ struct CoreUpdateAllRow: View {
             }
             Spacer(minLength: 0)
             Button("Update…") {
-                batch = CoreUpdateBatch(version: version, rows: sessions.map {
+                // The screen holds the sheet: this row goes as soon as the first machine restarts.
+                openUpdate?(CoreUpdateRequest(batch: CoreUpdateBatch(version: version, rows: sessions.map {
                     .init(id: $0.host.id, name: $0.host.name, from: $0.coreVersion ?? "?")
-                })
+                }), sessions: sessions))
             }
             .font(.footnote.weight(.semibold))
             .buttonStyle(.borderedProminent)
@@ -116,14 +117,6 @@ struct CoreUpdateAllRow: View {
             .buttonStyle(.borderless).frame(width: 32, height: 32).contentShape(Rectangle())
         }
         .accessibilityIdentifier("core-update-all")
-        .sheet(isPresented: Binding(get: { batch != nil }, set: { if !$0 { batch = nil } })) {
-            if let current = batch {
-                CoreUpdateSheet(batch: Binding(get: { batch ?? current }, set: { batch = $0 })) { id in
-                    guard let session = sessions.first(where: { $0.host.id == id }) else { return "not connected" }
-                    return await updates.update(session)
-                } close: { batch = nil }
-            }
-        }
     }
 }
 
