@@ -171,21 +171,71 @@ struct PushRegistrationTests {
         #expect(PushRegistration.command(payload: payload).input != nil)
     }
 
-    @Test func installQueueIsFIFOAndDedupes() {
-        struct Item: Identifiable { let id: UUID; let tag: Int }
+}
+
+@MainActor
+struct HelperBatchTests {
+    private func row(_ id: UUID = UUID(), _ installed: Int? = 20) -> HelperBatch.Row {
+        HelperBatch.Row(id: id, name: "m", installed: installed, target: 22)
+    }
+
+    @Test func collectsDedupesAndSkipsDeclined() {
+        var batch = HelperBatch()
         let a = UUID(), b = UUID()
-        var queue = PushRegistration.InstallQueue<Item>()
-        let first = queue.enqueue(Item(id: a, tag: 1))
-        let second = queue.enqueue(Item(id: b, tag: 2))
-        let dup = queue.enqueue(Item(id: a, tag: 3))
-        #expect(first && second && !dup)
-        let p1 = queue.pop()
-        #expect(p1?.tag == 1)
-        #expect(queue.first?.tag == 2)
-        let p2 = queue.pop()
-        let p3 = queue.pop()
-        #expect(p2?.tag == 2)
-        #expect(p3 == nil)
+        let r1 = batch.offer(row(a), declined: [])
+        let r2 = batch.offer(row(a, 21), declined: [])
+        let r3 = batch.offer(row(b), declined: [b.uuidString])
+        #expect(r1 && !r2 && !r3)
+        #expect(batch.rows.count == 1 && batch.rows[0].installed == 21)
+    }
+
+    @Test func showsOnceAfterSettlingAndTakesLateJoiners() {
+        var batch = HelperBatch()
+        batch.present()
+        #expect(!batch.isPresented)  // nothing to do: silent
+        batch.offer(row(), declined: [])
+        #expect(!batch.isPresented)  // waits for the settle window
+        batch.present()
+        #expect(batch.isPresented)
+        let late = batch.offer(row(), declined: [])
+        #expect(late)  // joins while the sheet is up
+        let declined = batch.notNow()
+        #expect(declined.count == 2)
+        let after = batch.offer(row(), declined: [])
+        #expect(!after)  // after: next launch
+        batch.present()
+        #expect(!batch.isPresented)
+    }
+
+    @Test func notNowDeclinesAllAndToggledOffDeclinesOne() {
+        var batch = HelperBatch()
+        let a = UUID(), b = UUID()
+        batch.offer(row(a), declined: [])
+        batch.offer(row(b, nil), declined: [])
+        batch.present()
+        batch.setSelected(b, false)
+        let plan = batch.updateAll()
+        #expect(plan.install == [a] && plan.decline == [b])
+        let duringRun = batch.offer(row(), declined: [])
+        #expect(!duringRun)
+        #expect(!batch.finished)
+        batch.setState(a, .done)
+        #expect(batch.finished)
+
+        let defaults = UserDefaults(suiteName: "helper-batch-\(UUID())")!
+        var other = HelperBatch()
+        other.offer(row(a), declined: [])
+        other.offer(row(b), declined: [])
+        for id in other.notNow() { PushRegistration.setDeclined(true, host: id, defaults: defaults) }
+        #expect(PushRegistration.declinedHosts(defaults) == [a.uuidString, b.uuidString])
+    }
+
+    @Test func oneTestAlertForTheBatch() {
+        var batch = HelperBatch()
+        let a = UUID(), b = UUID()
+        let c1 = batch.claimTest(a), c2 = batch.claimTest(b), c3 = batch.claimTest(a)
+        #expect(c1 && !c2 && !c3)
+        #expect(batch.testHost == a)
     }
 }
 

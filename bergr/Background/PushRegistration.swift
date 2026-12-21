@@ -49,32 +49,12 @@ final class PushRegistration {
     var deviceToken: String?
     var lastError: String?
 
-    /// A machine that needs the helper installed or updated, waiting for the user's answer.
-    struct PendingInstall: Identifiable {
-        let session: HostSession
-        let hostName: String
-        let isUpdate: Bool
-        var id: UUID { session.host.id }
-    }
     enum HelperState: Equatable { case checking, current, missing, outdated, installing, failed(String), unsupported(String) }
 
-    /// Machines waiting for an answer, first in first out, one machine at most once.
-    struct InstallQueue<Item: Identifiable> where Item.ID == UUID {
-        private(set) var items: [Item] = []
-        var first: Item? { items.first }
-        @discardableResult
-        mutating func enqueue(_ item: Item) -> Bool {
-            guard !items.contains(where: { $0.id == item.id }) else { return false }
-            items.append(item)
-            return true
-        }
-        mutating func remove(_ id: UUID) { items.removeAll { $0.id == id } }
-        @discardableResult
-        mutating func pop() -> Item? { items.isEmpty ? nil : items.removeFirst() }
-    }
-    private(set) var installQueue = InstallQueue<PendingInstall>()
-    /// The machine the prompt is about now.
-    var pendingInstall: PendingInstall? { installQueue.first }
+    /// Machines whose helper is missing or outdated, gathered for one sheet per launch.
+    private(set) var helperBatch = HelperBatch()
+    @ObservationIgnored private var batchSessions: [UUID: HostSession] = [:]
+    @ObservationIgnored private var settleTask: Task<Void, Never>?
     /// True while Settings is on screen; it then shows the prompt itself.
     var settingsOpen = false
     /// Shown once an install or update finished, so the tap has a visible result.
@@ -622,8 +602,89 @@ final class PushRegistration {
         }
         helperState[id] = installed ? .outdated : .missing
         guard enabled, !Self.declinedHosts().contains(id.uuidString) else { return }
-        installQueue.enqueue(PendingInstall(session: session, hostName: session.host.name, isUpdate: installed))
+        offerToBatch(session, installed: installed ? version ?? 0 : nil, bundled: bundled)
     }
+
+    // MARK: One sheet for all machines
+
+    private func offerToBatch(_ session: HostSession, installed: Int?, bundled: Int) {
+        let row = HelperBatch.Row(id: session.host.id, name: session.host.name, installed: installed, target: bundled)
+        guard helperBatch.offer(row, declined: Self.declinedHosts()) else { return }
+        batchSessions[row.id] = session
+        guard helperBatch.phase == .collecting else { return }
+        // Waits for the other machines' checks: the sheet comes ~2 s after the last one.
+        settleTask?.cancel()
+        settleTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(HelperBatch.settleSeconds))
+            guard !Task.isCancelled else { return }
+            self?.helperBatch.present()
+        }
+    }
+
+    func setHelperSelected(_ id: UUID, _ selected: Bool) { helperBatch.setSelected(id, selected) }
+
+    /// "Not Now": every listed machine is declined until Settings installs there.
+    func declineAllHelpers() {
+        for id in helperBatch.notNow() { Self.setDeclined(true, host: id) }
+    }
+
+    /// "Update All": the selected machines in parallel (all at once, up to HelperBatch.parallel); the others are declined.
+    func updateAllHelpers() {
+        let plan = helperBatch.updateAll()
+        for id in plan.decline { Self.setDeclined(true, host: id) }
+        Task { await runBatch(plan.install) }
+    }
+
+    func retryHelper(_ id: UUID) {
+        helperBatch.setState(id, .waiting)
+        Task { await runBatch([id]) }
+    }
+
+    func closeHelperBatch() {
+        if helperBatch.started { helperBatch.close() } else { declineAllHelpers() }
+        batchSessions = [:]
+    }
+
+    private func runBatch(_ ids: [UUID]) async {
+        var pending = ids[...]
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<min(HelperBatch.parallel, pending.count) {
+                let id = pending.removeFirst()
+                group.addTask { await self.runBatchRow(id) }
+            }
+            while await group.next() != nil {
+                if let id = pending.popFirst() { group.addTask { await self.runBatchRow(id) } }
+            }
+        }
+    }
+
+    private func runBatchRow(_ id: UUID) async {
+        guard let session = batchSessions[id], session.canRunCommands, !isolated else {
+            helperBatch.setState(id, .failed("not connected"))
+            return
+        }
+        helperBatch.setState(id, .installing)
+        if let reason = await performInstall(on: session) {
+            helperBatch.setState(id, .failed(reason))
+            return
+        }
+        helperBatch.setState(id, .done)
+        // One test alert for the whole batch, from the first machine that made it.
+        guard helperBatch.claimTest(id) else { return }
+        let name = session.host.name
+        let sent = await Self.output(Self.testCommand(windows: session.isWindowsHost), on: session)
+        let tested = sent?.contains("sent 1") == true || sent?.contains("sent 2") == true
+        helperBatch.testNote = tested ? "A test alert is on its way from \(name)."
+            : "The test alert from \(name) didn't go out; check Settings → When Bergr isn't open."
+    }
+
+    #if DEBUG
+    /// `-bergr.helperSheet choose|run`: the sheet with three made-up machines, for screenshots.
+    func showHelperSheetPreview(_ mode: String) {
+        guard helperBatch.rows.isEmpty else { return }
+        helperBatch = HelperBatch.preview(mode)
+    }
+    #endif
 
     /// The installed helper's version, asked of the machine when this build hasn't checked it (it
     /// only checks while it owns notifications: Bergr Dev next to Bergr never does). Read-only:
@@ -648,52 +709,45 @@ final class PushRegistration {
         _ = await Self.helperResult("uninstall", on: session)
     }
 
-    /// Installs (or updates) the helper after the user agreed.
-    func install(on session: HostSession) async {
-        guard !isolated, session.canRunCommands else { return }
+    /// Installs (or updates) the helper; nil when it worked, else the reason.
+    private func performInstall(on session: HostSession) async -> String? {
         let id = session.host.id
-        let name = session.host.name
-        guard let script = Self.bundledScript else {
-            lastError = "Couldn't install the push helper on \(name): the helper is missing from the app."
-            return
-        }
+        guard let script = Self.bundledScript else { return "the helper is missing from the app" }
         let before = helperState[id]
         helperState[id] = .installing
         let result = await Self.helperResult("install", script: script, on: session)
-        if result?["ok"] as? Bool == true {
+        guard result?["ok"] as? Bool == true else {
+            helperState[id] = before
+            return result?["error"] as? String ?? "no answer from the machine"
+        }
+        helperState[id] = .current
+        helperVersion[id] = Self.bundledVersion
+        RemoteAnswer.setHelperVersion(Self.bundledVersion, for: id)
+        return nil
+    }
+
+    /// Settings' Install/Update on one machine: installs, then a test alert from it.
+    func install(on session: HostSession) async {
+        guard !isolated, session.canRunCommands else { return }
+        let name = session.host.name
+        let updated = helperState[session.host.id] == .outdated
+        if let reason = await performInstall(on: session) {
+            lastError = "Couldn't install the push helper on \(name): \(reason)"
+        } else {
             lastError = nil
-            helperState[id] = .current
-            helperVersion[id] = Self.bundledVersion
-            RemoteAnswer.setHelperVersion(Self.bundledVersion, for: id)
-            let updated = before == .outdated
             // A real alert from the machine, through the whole chain, proves it works.
             let sent = await Self.output(Self.testCommand(windows: session.isWindowsHost), on: session)
             let tested = sent?.contains("sent 1") == true || sent?.contains("sent 2") == true
             finishedMessage = (updated ? "The push helper on \(name) is updated." : "Push alerts are set up on \(name).")
                 + (tested ? " A test alert is on its way." : " The test alert didn't go out; check Settings → When Bergr isn't open.")
-        } else {
-            helperState[id] = before
-            let reason = result?["error"] as? String ?? "no answer from the machine"
-            lastError = "Couldn't install the push helper on \(name): \(reason)"
         }
-    }
-
-    func decline(_ pending: PendingInstall) {
-        Self.setDeclined(true, host: pending.session.host.id)
-        installQueue.pop()
-    }
-
-    /// The user agreed: next in the queue, and the install runs.
-    func accept(_ pending: PendingInstall) {
-        installQueue.pop()
-        Task { await install(on: pending.session) }
     }
 
     /// Settings' Install button: clears an earlier "Not now" and installs right away.
     func installFromSettings(on session: HostSession) {
         guard !isolated, session.canRunCommands else { return }
         Self.setDeclined(false, host: session.host.id)
-        installQueue.remove(session.host.id)
+        helperBatch.drop(session.host.id)
         Task { await install(on: session) }
     }
 
@@ -803,8 +857,8 @@ final class PushRegistration {
     }
 }
 
-/// The install prompt and the "finished" notice. Attached to both RootView and SettingsView, so
-/// a prompt isn't lost behind Settings: only the one matching where the user is shows it.
+/// The helper sheet and the "finished" notice. Attached to both RootView and SettingsView, so
+/// the sheet isn't lost behind Settings: only the one matching where the user is shows it.
 struct PushPrompts: ViewModifier {
     let inSettings: Bool
     @State private var push = PushRegistration.shared
@@ -813,25 +867,26 @@ struct PushPrompts: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .alert(
-                push.pendingInstall.map {
-                    $0.isUpdate ? "Update the push helper on \($0.hostName)?" : "Install the push helper on \($0.hostName)?"
-                } ?? "",
-                isPresented: Binding(get: { active && push.pendingInstall != nil }, set: { _ in }),
-                presenting: push.pendingInstall
-            ) { pending in
-                Button(pending.isUpdate ? "Update" : "Install") { push.accept(pending) }
-                Button("Not now", role: .cancel) { push.decline(pending) }
-            } message: { _ in
-                Text("It watches your agents with herdr-core and sends an alert when one needs you. It installs to ~/.local/bin/bergr-notify and runs as a user service. Nothing runs as root.")
+            .sheet(isPresented: Binding(
+                get: { active && push.helperBatch.isPresented },
+                set: { if !$0 { push.closeHelperBatch() } })
+            ) {
+                HelperUpdateSheet(push: push)
             }
             .alert(
                 push.finishedMessage ?? "",
                 isPresented: Binding(
-                    get: { active && push.finishedMessage != nil && push.pendingInstall == nil },
+                    get: { active && push.finishedMessage != nil && !push.helperBatch.isPresented },
                     set: { if !$0 { push.finishedMessage = nil } })
             ) {
                 Button("OK", role: .cancel) {}
             }
+            #if DEBUG
+            .onAppear {
+                if !inSettings, let mode = UserDefaults.standard.string(forKey: "bergr.helperSheet") {
+                    push.showHelperSheetPreview(mode)
+                }
+            }
+            #endif
     }
 }
