@@ -3,6 +3,7 @@ import SwiftUI
 
 /// One agent (or plain shell) terminal in the all-machines list.
 struct AgentRow: View {
+    let host: Host
     let terminal: Terminal
     /// Sub-agents its agent is running now (known while its chat is being followed).
     var subagents = 0
@@ -101,7 +102,7 @@ struct AgentRow: View {
         .opacity(dimmed ? 0.6 : 1)
         .animation(.smooth(duration: 0.3), value: state)
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier(terminal.address)
+        .accessibilityIdentifier(host.rowID(terminal.address))
         #endif
     }
 
@@ -128,7 +129,7 @@ struct AgentRow: View {
         .frame(height: 34)
         .opacity(dimmed ? 0.6 : 1)
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier(terminal.address)
+        .accessibilityIdentifier(host.rowID(terminal.address))
     }
     #endif
 }

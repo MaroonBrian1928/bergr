@@ -92,18 +92,13 @@ Bergr is open source, based on Hirte (Apache License 2.0).
 
 Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. Antigravity is a trademark of Google LLC. Apple Intelligence is a trademark of Apple Inc. Bergr is an independent app, not affiliated with or endorsed by Anthropic, OpenAI, Google or the herdr project.
 
-## What's New (0.3.10)
+## What's New (0.3.52)
 
-A first release has no What's New field in App Store Connect; use this from the first update on.
-
-Bergr now reads along with you, on your device.
-
-• Apple Intelligence writes one-line summaries of long tool output, reply suggestions, conversation titles and a plain sentence on what a risky command would do. The text never leaves your device
-• Answer permission prompts with buttons in the chat, on notifications and on the Lock Screen
-• Usage: context and plan meters, 24-hour and 7-day history, a limit forecast and a Usage widget
-• Dictate a reply, or add a photo, a document scan or a pasted image
-• Changes: what the agent changed, a diff per file and the last test run
-• Focus filters, quiet hours and an alert when a working agent goes quiet
+• Notifications are end-to-end encrypted: the relay and Apple see only a generic alert, and stores almost nothing (see the privacy policy)
+• Security hardening: drafts and approval rules live in a protected file kept out of backups, copied text stays on this device and clears after 10 minutes
+• Replies arrive whole instead of typing themselves out, and opening a chat no longer jumps
+• Faster cold opens; older messages load as you scroll up
+• Haptics when a reply lands, when an agent needs you and when it finishes
 
 ## URLs
 

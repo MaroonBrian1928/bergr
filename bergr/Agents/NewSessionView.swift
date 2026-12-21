@@ -170,9 +170,14 @@ struct NewSessionView: View {
         NavigationStack {
             Form {
                 if machines.isEmpty {
-                    Section {
-                        Text("No machine is connected. Add one, or wait for yours to connect, then try again.")
-                            .foregroundStyle(.secondary)
+                    if hosts.hasDemo || hosts.isolated {
+                        ContentUnavailableView("Not available in the demo", systemImage: "terminal",
+                            description: Text("New sessions and worktrees require a connected computer. You can still create a simulated terminal from Machines."))
+                    } else {
+                        Section {
+                            Text("No machine is connected. Add one, or wait for yours to connect, then try again.")
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 } else {
                     if machines.count > 1 {

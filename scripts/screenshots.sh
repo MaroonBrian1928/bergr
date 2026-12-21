@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Modified for Bergr, 2026, from Hirte (Apache-2.0). See the git history for all changes.
 # App Store screenshots: runs the demo's shot test (bergrUITests/DemoShotsTests) on a clean simulator,
-# draws the Lock Screen and Home Screen frames from the real widget code (scripts/widget-render), and
-# frames each with a caption at the device's own screenshot size (iPhone 17 Pro: 1206×2622, the slot
+# and uses only captured app screens. Live Activities are disabled in Release.
+# Frames each with a caption at the device's own screenshot size (iPhone 17 Pro: 1206×2622, the slot
 # App Store Connect requires; 17 Pro Max: 1320×2868; iPhone Duo outer display: 1398×2034;
 # iPad Pro 13-inch: 2752×2064, landscape).
 # Output: .build/screenshots/<device>-<appearance>/{raw,appstore}/*.png
@@ -21,20 +21,19 @@ raw="$out/raw"
 final="$out/appstore"
 
 # The App Store set, in order (plans/screenshot-shotlist.md, frames 1 to 8): output name, raw frame
-# (DemoShotsTests' name, or widget-render's), caption (six words at most), subcaption.
+# (DemoShotsTests' name), caption (six words at most), subcaption.
 shots=(
   "1-agents|01-agents|Your whole herd, one list|Every machine, sorted by what needs you."
   "2-summaries|02-chat-summaries|Summaries written on your iPhone|Apple Intelligence, on device. Nothing leaves it."
   "3-answer|03-answer-card|Answer in one tap|Questions become buttons."
   "4-risky|04-dangerous-command|Know what you're approving|One sentence on what the command does."
-  "5-lock-screen|lock-live-activity|Answer from the Lock Screen|No need to open the app."
+  "5-changes|09-changes|Review the changes|See the branch and changed files."
   "6-usage|06-usage|See the limit coming|Session, weekly and context, with a forecast."
   "7-reply|07-codex-reply|Talk, scan or paste|A reply doesn't need a keyboard."
-  "8-widgets|home-widgets|Always in view|Widgets, Live Activity, encrypted alerts."
+  "8-questions|07q-question-card|Choose an answer|Pick an option or write your own."
 )
 
 # iPad: its own set from bergrUITests/DemoPadShotsTests, in landscape (list and chat side by side).
-# The drawn Lock Screen and widget frames are iPhone geometry, so the iPad set leaves them out.
 pad=false
 if [[ "$device_type" == iPad* ]]; then
   pad=true
@@ -72,15 +71,6 @@ for attempt in 1 2; do
   echo "retrying the shot test"
 done
 xcrun simctl status_bar "$device" clear
-
-# Lock Screen and Home Screen: the simulator can't show the Live Activity or widgets from the demo,
-# so they're drawn from the widget code (iPhone 17 Pro geometry; other devices get it scaled).
-if ! $pad; then
-  widgets="$out/widgets"
-  scripts/widget-render/render.sh "$widgets"
-  for name in lock-live-activity home-widgets; do cp "$widgets/$name-$appearance.png" "$raw/$name.png"; done
-  rm -rf "$widgets"
-fi
 
 # Frame: caption on Bergr's charcoal, the screenshot below with rounded corners. The output has
 # the capture's size (what App Store Connect expects for that device); the layout was designed

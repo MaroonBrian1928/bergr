@@ -12,6 +12,9 @@ struct UsageReading: Identifiable, Equatable {
     let usage: ChatFeed.Usage?
     var failed = false
     var empty = false
+    var hostKey: String?
+    var historyID: String { hostKey ?? machine }
+    var simulated: Bool { hostKey?.hasPrefix("demo:") == true }
 }
 
 /// A plan window shared by one or more agents: the same agent, reset time and percent show as one account.
@@ -32,7 +35,7 @@ enum UsageAccounts {
         for reading in readings {
             let key: String
             if let usage = reading.usage, usage.session != nil || usage.weekly != nil {
-                key = "\(reading.agent.rawValue)|\(signature(usage.session))|\(signature(usage.weekly))"
+                key = "\(reading.simulated)|\(reading.agent.rawValue)|\(signature(usage.session))|\(signature(usage.weekly))"
             } else {
                 key = "alone|\(reading.id)"
             }
@@ -90,7 +93,7 @@ enum UsageReadings {
                 let feed = feed(sessions, machine: host.id, address: terminal.address)
                 let r = resolve(feed: feed, probed: probe?.outcomes[id])
                 return UsageReading(id: id, machine: host.name, agent: agent, running: r.running,
-                                    usage: r.usage, failed: r.failed, empty: r.empty)
+                                    usage: r.usage, failed: r.failed, empty: r.empty, hostKey: host.historyID)
             }
         }
     }

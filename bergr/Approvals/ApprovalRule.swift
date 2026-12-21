@@ -163,9 +163,10 @@ nonisolated enum ApprovalRuleMatcher {
             lines.removeLast()
         }
         while lines.last?.isEmpty == true { lines.removeLast() }
-        guard lines.last == "Bash command", (1...2).contains(content.count) else { return nil }
+        // Exactly one line: a second may be a description or a hidden second command; never guess.
+        guard lines.last == "Bash command", content.count == 1 else { return nil }
         let command = content[0]
-        // A line this long may have wrapped: the second line could be the rest of the command.
+        // A line this long may have wrapped.
         guard command.count + 8 <= cols, isEligible(command) else { return nil }
         return command
     }
@@ -203,7 +204,7 @@ final class ApprovalRuleStore {
     }
 
     nonisolated static func load(_ defaults: UserDefaults = .standard) -> [ApprovalRule] {
-        guard let data = defaults.data(forKey: key) else { return [] }
+        guard let data = ProtectedStore.of(defaults).data(key, migrating: defaults) else { return [] }
         return (try? JSONDecoder().decode([ApprovalRule].self, from: data)) ?? []
     }
 
@@ -262,13 +263,18 @@ final class ApprovalRuleStore {
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(rules) { defaults.set(data, forKey: Self.key) }
+        if let data = try? JSONEncoder().encode(rules) { ProtectedStore.of(defaults).set(data, Self.key) }
     }
 
     /// What a machine's registration carries: only its own rules.
-    nonisolated static func payload(_ rules: [ApprovalRule], host: UUID?) -> [[String: Any]] {
+    /// `machine` (the host's opaque m) replaces the host UUID: the helper only knows its m.
+    nonisolated static func payload(_ rules: [ApprovalRule], host: UUID?, machine: String? = nil) -> [[String: Any]] {
         guard let host else { return [] }
-        return rules.filter { $0.machine == host.uuidString }.map(\.payload)
+        return rules.filter { $0.machine == host.uuidString }.map { rule in
+            var out = rule.payload
+            if let machine { out["machine"] = machine }
+            return out
+        }
     }
 }
 
@@ -278,7 +284,9 @@ nonisolated enum AutoApprovalImport {
     static let readCommand = "cat ~/.config/bergr/auto-approvals.json 2>/dev/null"
 
     /// Entries from the helper's file not yet in the log (by id).
-    static func entries(from output: String, machine: String, existing: [ApprovalEntry]) -> [ApprovalEntry] {
+    /// `machines` maps the helper's m back to the host UUID (PushAlertKey's machines map).
+    static func entries(from output: String, machine: String, existing: [ApprovalEntry],
+                        machines: [String: String] = PushAlertKey.machines()) -> [ApprovalEntry] {
         guard let data = output.data(using: .utf8),
               let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return [] }
         let known = Set(existing.map(\.id))
@@ -289,7 +297,7 @@ nonisolated enum AutoApprovalImport {
                 id: id, date: Date(timeIntervalSince1970: at), machine: machine, agent: item["agent"] as? String ?? "",
                 question: command, answer: item["answer"] as? String ?? "Yes",
                 source: (item["source"] as? String).flatMap(ApprovalEntry.Source.init(rawValue:)) ?? .rule, dangerous: false,
-                command: command, cwd: item["cwd"] as? String, hostID: item["machine"] as? String)
+                command: command, cwd: item["cwd"] as? String, hostID: (item["machine"] as? String).map { machines[$0] ?? $0 })
         }
     }
 }

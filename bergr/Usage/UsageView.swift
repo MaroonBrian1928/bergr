@@ -100,7 +100,7 @@ struct UsageScreen: View {
     }
 
     private func meter(_ title: String, _ window: ChatFeed.Usage.Window, kind: String, account: UsageAccount) -> some View {
-        let key = account.readings.first.map { UsageHistory.key(machine: $0.machine, agent: $0.agent.rawValue, kind: kind) }
+        let key = account.readings.first.map { UsageHistory.key(machine: $0.historyID, agent: $0.agent.rawValue, kind: kind) }
         return meter(title, window, key: key)
     }
 

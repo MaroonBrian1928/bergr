@@ -35,7 +35,7 @@ struct FocusProfileTests {
     @Test func excludedMachineRegistersAllKindsOff() {
         let focus = FocusProfile(machines: [a])
         let prefs = NotificationPrefs().effective(host: b, focus: focus)
-        let data = PushRegistration.payload(token: "ab", secret: "s", enabled: true, name: "p", key: nil, host: b, prefs: prefs)
+        let data = PushRegistration.payload(installation: "i", credential: "c", machine: "m", key: Data(count: 64), host: b, prefs: prefs)
         let text = String(decoding: data, as: UTF8.self)
         #expect(kinds(prefs, b) == [false, false, false])
         #expect(text.contains("\"needs_you\":false"))

@@ -12,10 +12,10 @@ enum LookAnnouncement {
 
     /// Demo, screenshot and UI-test launches start the same every time, so never show it there;
     /// `-bergr.announceLooks YES` shows it anyway (and again), to check its design.
-    static var forced: Bool { UserDefaults.standard.bool(forKey: "bergr.announceLooks") }
+    static var forced: Bool { debugFlag("bergr.announceLooks") }
     static var suppressed: Bool {
         if forced { return false }
-        return UserDefaults.standard.bool(forKey: "bergr.demo")
+        return debugFlag("bergr.demo")
             || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
     }
 

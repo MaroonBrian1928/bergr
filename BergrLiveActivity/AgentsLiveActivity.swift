@@ -88,9 +88,7 @@ private struct SmallView: View {
     private func button(
         _ option: BergrActivityAttributes.Option, prompt: BergrActivityAttributes.Prompt, primary: Bool
     ) -> some View {
-        Button(intent: AnswerPromptIntent(
-            host: prompt.host, address: prompt.address, question: prompt.question, option: option)
-        ) {
+        Button(intent: AnswerPromptIntent(prompt: prompt, option: option)) {
             Text(option.key == "y" ? "Yes" : option.key == "n" ? "No" : option.label)
                 .font(.caption.weight(.bold)).lineLimit(1)
                 .frame(maxWidth: .infinity, minHeight: 28)
@@ -262,9 +260,7 @@ private struct PromptView: View {
 
     private var options: some View {
         ForEach(Array(prompt.options.enumerated()), id: \.offset) { index, option in
-            Button(intent: AnswerPromptIntent(
-                host: prompt.host, address: prompt.address, question: prompt.question, option: option)
-            ) {
+            Button(intent: AnswerPromptIntent(prompt: prompt, option: option)) {
                 HStack(spacing: 8) {
                     if option.number > 0 {
                         Text("\(option.number)").font(.caption.monospacedDigit().weight(.bold)).opacity(0.7)

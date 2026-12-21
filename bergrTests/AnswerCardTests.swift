@@ -5,6 +5,44 @@ import Testing
 @testable import bergr
 
 struct AnswerCardTests {
+    @Test func approvalKeepsEveryActionOutsideLongCommand() {
+        let command = (1...30).map { "argument-\($0)" }
+        let lines = command + ["", "Run migration?", "❯ 1. Yes", "2. Yes, and don't ask again", "3. No"]
+        let prompt = ApprovalFingerprint(terminal: "studio/t3", lines: lines)
+        let layout = ApprovalLayout(question: prompt.question, context: prompt.context,
+                                    choices: prompt.choices, danger: nil)
+        #expect(layout.heading == "Run migration?")
+        #expect(layout.actions.map(\.label) == ["Yes", "Yes, and don't ask again", "No"])
+        #expect(layout.command == command.joined(separator: "\n"))
+    }
+
+    @Test func destructiveHeaderAndActionsAreIndependentOfCommandScroll() throws {
+        let layout = ApprovalLayout(question: DemoBeat.dropQuestion, context: [DemoBeat.dropCommand],
+                                    choices: AnswerParser.choices(in: ["❯ 1. Yes", "2. No"]),
+                                    danger: DangerousCommand.check(DemoBeat.dropCommand))
+        #expect(layout.heading == "Drop order_totals_old?")
+        #expect(layout.warning?.contains("deletes the table and its contents") == true)
+        #expect(layout.actions.map { layout.label($0, confirming: false) } == ["Keep table", "Drop table…"])
+        let yes = try #require(layout.actions.first { $0.number == 1 })
+        #expect(layout.label(yes, confirming: true) == "Confirm drop table")
+    }
+
+    @Test func identicalYesCannotConfirmAnotherDangerousPrompt() {
+        func prompt(_ command: String, _ question: String, terminal: String = "studio/t3") -> ApprovalFingerprint {
+            ApprovalFingerprint(terminal: terminal, lines: [command, "", question, "❯ 1. Yes", "2. No"])
+        }
+        let original = prompt("DROP TABLE orders", "Drop orders?")
+        let pending = ApprovalConfirmation(prompt: original, number: 1)
+        let replacement = prompt("DROP TABLE invoices", "Drop invoices?")
+        #expect(original.choices == replacement.choices)
+        #expect(pending.matches(original, number: 1))
+        #expect(!pending.matches(replacement, number: 1))
+        #expect(!pending.matches(prompt("DROP TABLE orders", "Drop all orders?"), number: 1))
+        #expect(!pending.matches(prompt("DROP TABLE invoices", "Drop orders?"), number: 1))
+        #expect(!pending.matches(prompt("DROP TABLE orders", "Drop orders?", terminal: "studio/t4"), number: 1))
+        #expect(!pending.matches(original, number: 1, now: pending.deadline))
+    }
+
     static let claude = [
         "● Running git push",
         "",

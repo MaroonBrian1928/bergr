@@ -23,8 +23,8 @@ public enum DemoMachine: String, CaseIterable, Sendable {
 /// The demo's agents and the status lines that change while it runs. The app's demo conversations
 /// follow them, so a chat shows what its terminal's status says.
 public enum DemoBeat {
-    /// The terminals that run an agent (addresses differ across the machines, so a row is found by
-    /// its address alone).
+    /// Reserved addresses for the scripted conversations.
+    public static let devServerURL = "http://localhost:5173/"
     public static let websiteAgent = "t1"
     public static let totalsAgent = "t3"
     public static let upgradeAgent = "t11"
@@ -39,7 +39,7 @@ public enum DemoBeat {
     public static let totalsDone = "Migration applied, old table dropped"
     public static let totalsDoneKept = "Migration applied, old table kept"
 
-    public static let upgradeChecks = "Running pg_upgrade checks"
+    public static let upgradeChecks = "Running db-upgrade checks"
     public static let upgradeRunning = "Upgrading the cluster"
     public static let upgradeTests = "Running the test suite"
     public static let upgradeDone = "All checks green"
@@ -49,8 +49,8 @@ public enum DemoBeat {
     public static let cacheDone = "Images cached, tests pass"
 
     /// The commands the two permission prompts ask about.
-    public static let migrationCommand = "npm run migrate -- --name add_order_totals"
-    public static let dropCommand = #"psql shop -c "DROP TABLE order_totals_old""#
+    public static let migrationCommand = "./migrate --name add_order_totals"
+    public static let dropCommand = #"db shop -c "DROP TABLE order_totals_old""#
 
     /// Folders of the agents.
     public static let website = "/Users/demo/projects/website"
@@ -96,7 +96,9 @@ enum DemoScript {
                 createdMs: ago(minutes: 58), turn: 3, statusMs: ago(minutes: 6)),
             DemoTerminal(
                 address: "t2", name: "tests", argv: ["npm", "test", "--", "--watch"], cwd: website,
-                foreground: .init(pid: 31_377, name: "node", argv: ["node", "vitest", "--watch"], cwd: website),
+                // Started by the agent in t1 to check its work.
+                labels: [Terminal.taskLabel: "review"],
+                foreground: .init(pid: 31_377, name: "node", argv: ["node", "test-runner", "--watch"], cwd: website),
                 createdMs: ago(minutes: 30), parent: "t1"),
             DemoTerminal(
                 address: "t3", argv: ["claude"], cwd: shopAPI, title: "claude",
@@ -106,7 +108,7 @@ enum DemoScript {
                 createdMs: ago(minutes: 41), turn: 1, statusMs: ago(minutes: 12)),
             DemoTerminal(
                 address: "t4", name: "dev-server", argv: ["npm", "run", "dev"], cwd: website,
-                foreground: .init(pid: 29_910, name: "node", argv: ["node", "vite"], cwd: website),
+                foreground: .init(pid: 29_910, name: "node", argv: ["node", "serve"], cwd: website),
                 createdMs: ago(minutes: 95)),
             DemoTerminal(
                 address: "t5", argv: ["zsh"], cwd: shopAPI,
@@ -122,7 +124,7 @@ enum DemoScript {
         [
             DemoTerminal(
                 address: "t11", argv: ["codex"], cwd: infra, title: "codex",
-                status: .init(state: "working", app: "codex", title: "Upgrade Postgres to 18",
+                status: .init(state: "working", app: "codex", title: "Upgrade Database to 18",
                               msg: DemoBeat.upgradeChecks, progress: 55),
                 labels: seen(1), foreground: .init(pid: 28_456, name: "codex", argv: ["codex"], cwd: infra),
                 createdMs: ago(minutes: 34), turn: 1, statusMs: ago(minutes: 4)),
@@ -177,8 +179,9 @@ enum DemoScript {
 
     static let templates = """
         {"templates":[\
-        {"name":"reviewer","description":"Reviews the current branch and leaves notes","command":"agent --role reviewer"},\
-        {"name":"fixer","description":"Fixes failing tests","command":"agent --role fixer"}]}
+        {"name":"claude","description":"Simulated chat","command":"claude"},\
+        {"name":"codex","description":"Simulated chat","command":"codex"},\
+        {"name":"antigravity","description":"Simulated chat","command":"agy"}]}
         """
 
     /// Status changes over the first minute, so the list visibly lives: one agent is at work, and
@@ -192,13 +195,13 @@ enum DemoScript {
     static func timeline(_ machine: DemoMachine = .studio) -> [Step] {
         guard machine == .buildbox else { return [] }
         func working(_ msg: String, _ progress: Int) -> DemoStatus {
-            .init(state: "working", app: "codex", title: "Upgrade Postgres to 18", msg: msg, progress: progress)
+            .init(state: "working", app: "codex", title: "Upgrade Database to 18", msg: msg, progress: progress)
         }
         return [
             Step(at: .seconds(16), address: "t11", status: working(DemoBeat.upgradeRunning, 70)),
             Step(at: .seconds(28), address: "t11", status: working(DemoBeat.upgradeTests, 88)),
             Step(at: .seconds(42), address: "t11", status: .init(
-                state: "done", app: "codex", title: "Upgraded Postgres to 18", msg: DemoBeat.upgradeDone)),
+                state: "done", app: "codex", title: "Upgraded Database to 18", msg: DemoBeat.upgradeDone)),
         ]
     }
 
@@ -329,11 +332,11 @@ enum DemoScript {
         bold("● agent") + dim(" · infra"),
         "",
         cyan("› ") + "Upgrade the staging database to",
-        "  Postgres 18 and make sure nothing",
+        "  version 18 and make sure nothing",
         "  breaks.",
         "",
         "  " + green("✓") + " Dumped the cluster (pre-18.sql)",
-        "  " + yellow("◐") + " pg_upgrade --check",
+        "  " + yellow("◐") + " db-upgrade --check",
         "  " + dim("○ Upgrade with --link"),
         "  " + dim("○ Run the test suite"),
         "",
@@ -348,7 +351,7 @@ enum DemoScript {
         "  " + green("✓") + " Measured: 212 image requests a page",
         "  " + green("✓") + " Added an ImageCache interface",
         "",
-        "  " + dim("On disk · In Redis"),
+        "  " + dim("On disk · Shared cache"),
         "",
         "  " + bold("Re: " + DemoBeat.cacheQuestion))
 
@@ -374,7 +377,7 @@ enum DemoScript {
         lines(
             bold("● agent"),
             "",
-            cyan("› ") + (task.isEmpty ? "(no task yet)" : task),
+            cyan("› ") + (task.isEmpty ? "(no task yet)" : String(task.prefix(42))),
             "",
             "  " + dim("This is the demo machine, so no"),
             "  " + dim("agent really starts here."))
@@ -387,7 +390,7 @@ enum DemoScript {
 
     static let testsPaint = lines(
         dim("> website@1.4.0 test"),
-        dim("> vitest --watch"),
+        dim("> test-runner --watch"),
         "",
         " " + green("✓") + " src/theme/tokens.test.ts " + dim("(6)"),
         " " + green("✓") + " src/settings/Toggle.test.tsx " + dim("(9)"),
@@ -404,18 +407,18 @@ enum DemoScript {
 
     static let devServerPaint = lines(
         dim("> website@1.4.0 dev"),
-        dim("> vite"),
+        dim("> serve"),
         "",
-        "  " + green(bold("VITE")) + " ready in 412 ms",
+        "  " + green(bold("Dev server")) + " ready in 412 ms",
         "",
-        "  " + green("➜") + "  Local:   " + cyan("http://localhost:5173/"),
+        "  " + green("➜") + "  Local:   " + cyan(DemoBeat.devServerURL),
         "  " + green("➜") + "  " + dim("Network: use --host to expose"),
         "")
 
     static let devServerLines = [
-        dim("10:42:07") + " " + cyan("[vite]") + " hmr update buttons.css\r\n",
-        dim("10:42:11") + " " + cyan("[vite]") + " hmr update Toggle.tsx\r\n",
-        dim("10:42:19") + " " + cyan("[vite]") + " page reload theme.css\r\n",
+        dim("10:42:07") + " " + cyan("[dev]") + " hmr update buttons.css\r\n",
+        dim("10:42:11") + " " + cyan("[dev]") + " hmr update Toggle.tsx\r\n",
+        dim("10:42:19") + " " + cyan("[dev]") + " page reload theme.css\r\n",
     ]
 
     static let shellHistory = blue("~/projects/shop-api") + " " + magenta("❯") + " git log --oneline\r\n"
@@ -439,7 +442,7 @@ enum DemoScript {
                 "Add a machine that runs herdr-core",
                 "to see your own terminals.")
         case "ls":
-            return blue("migrations") + "  " + blue("src") + "  " + blue("tests") + "  package.json  README.md\r\n"
+            return blue("migrations") + "  " + blue("src") + "  " + blue("tests") + "  package.json  README\r\n"
         case "pwd":
             return cwd + "\r\n"
         case "whoami":

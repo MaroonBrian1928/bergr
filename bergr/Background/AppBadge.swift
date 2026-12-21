@@ -5,8 +5,7 @@ import AppKit
 #endif
 
 /// The app icon badge (iOS) and Dock tile badge (Mac): how many agents need you. Settings →
-/// Notifications → "Show badge" (default on); off shows nothing. While the app is away the relay
-/// sets the same number on each push (see `PushRegistration.syncBadgePref`).
+/// Notifications → "Show badge" (default on); off shows nothing. The relay never sets badges.
 enum AppBadge {
     nonisolated static let key = "bergr.badge.enabled"
 
@@ -34,9 +33,8 @@ enum AppBadge {
         #endif
     }
 
-    /// The setting changed: show or clear now, and tell the relay.
+    /// The setting changed: show or clear now.
     @MainActor static func settingChanged() {
         apply(needsYou: lastNeedsYou)
-        PushRegistration.shared.syncBadgePref()
     }
 }

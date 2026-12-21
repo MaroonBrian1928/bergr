@@ -147,7 +147,7 @@ struct ChatView: View {
         }
     }
     private var draftKey: String? {
-        guard let session, let address = terminal?.address else { return nil }
+        guard let session, !session.host.isDemo, let address = terminal?.address else { return nil }
         return "\(session.host.id.uuidString)|\(address)"
     }
     private var state: String? {
@@ -283,7 +283,7 @@ struct ChatView: View {
         // `-bergr.demoAttach YES` (screenshots): the demo's Codex question has a scanned sketch attached.
         .task {
             guard session?.host.isDemo == true, terminal?.address == DemoBeat.cacheAgent, attachments.isEmpty,
-                  UserDefaults.standard.bool(forKey: "bergr.demoAttach"),
+                  debugFlag("bergr.demoAttach"),
                   let sketch = ChatAttachment.make(from: DemoChat.sketch()) else { return }
             attachments = [sketch]
         }
@@ -321,7 +321,7 @@ struct ChatView: View {
             ChangesSheet(session: session, folder: ChangesSummary.workFolder(in: feed.items, cwd: feed.agentFolder ?? terminal?.cwd), address: terminal?.address, items: feed.items, toolOutput: feed.toolOutput)
         }
         .sheet(isPresented: $showingUsage) {
-            UsageSheet(usage: feed.usage, agent: agent, machine: session?.host.name,
+            UsageSheet(usage: feed.usage, agent: agent, machine: session?.host.name, historyID: session?.host.historyID,
                        setUp: session.map { session in { try await session.setUpClaudeStatusLine() } })
         }
         #if os(iOS)
@@ -330,7 +330,7 @@ struct ChatView: View {
         // File paths in messages and tool rows open the file viewer.
         .environment(\.openURL, OpenURLAction { url in
             // Pages on the agent's machine open in the preview, through the SSH connection.
-            if let local = LocalWebAddress(url: url), session?.host.isDemo != true {
+            if let local = LocalWebAddress(url: url) {
                 previewing = PreviewItem(address: local)
                 return .handled
             }
@@ -674,6 +674,12 @@ struct ChatView: View {
     }
     #endif
 
+    /// Live terminals this agent started (herdr-core's `parent`), from the session's snapshot.
+    private var helpers: [Terminal] {
+        guard search == nil, let session, let address = terminal?.address else { return [] }
+        return session.terminals.filter { $0.isLive && $0.parent == address && $0.address != address }
+    }
+
     /// What follows the rows: sub-agents without a row, sent replies, the working line, "No matches".
     @ViewBuilder
     private func trailingRows(shownReplies: [ReplyDelivery], loose: [ChatFeed.SubagentInfo], noMatches: Bool,
@@ -784,6 +790,10 @@ struct ChatView: View {
             // background (sub-agents, background commands) tucked under that.
             VStack(alignment: .leading, spacing: 6) {
                 WorkingRow(agent: agent, detail: workingDetail, palette: palette, since: workingSince)
+                if !helpers.isEmpty {
+                    ChatHelperRows(helpers: helpers, host: session?.host.id, palette: palette)
+                        .padding(.leading, 28)
+                }
                 if !loose.isEmpty {
                     SubagentGroup(agents: loose, palette: palette, open: loose.count <= 5)
                         .padding(.leading, 28)
@@ -793,10 +803,15 @@ struct ChatView: View {
             // Fades in by drawing alone, and makes way for the reply at once.
             .modifier(ArriveIn(active: true, rise: false))
             .transition(.identity)
-        } else if !loose.isEmpty, !reading {
+        } else if !loose.isEmpty || !helpers.isEmpty, !reading {
             // Still shown after the turn ends while they run.
-            SubagentGroup(agents: loose, palette: palette, open: loose.count <= 5)
-                .transition(.opacity)
+            if !helpers.isEmpty {
+                ChatHelperRows(helpers: helpers, host: session?.host.id, palette: palette)
+            }
+            if !loose.isEmpty {
+                SubagentGroup(agents: loose, palette: palette, open: loose.count <= 5)
+                    .transition(.opacity)
+            }
         }
         if noMatches {
             Text("No matches")
@@ -964,55 +979,26 @@ struct ChatView: View {
         terminal?.statusMs.map { Date(timeIntervalSince1970: Double($0) / 1000) } ?? workingSeen ?? .now
     }
 
+    private var phoneApproval: Bool {
+        guard DeviceName.isPhone, let terminal, terminal.isLive, !model.inLogin,
+              terminal.status?.kind != "auth" else { return false }
+        let lines = model.textLines
+        if let folder = terminal.labels[NewSession.trustLabel],
+           AnswerParser.trustSteps(in: lines, folder: folder) != nil { return false }
+        if agent == .claude && model.menuOpen && AnswerParser.showsApprovalChoices(in: lines) { return true }
+        guard state == "blocked", !questionOpen, !(session?.host.isDemo == true && openCodexQuestion != nil)
+        else { return false }
+        let choices = AnswerParser.choices(in: lines)
+        return choices.contains { ApprovalLayout.affirmative($0) }
+            && !choices.contains { $0.label.lowercased().hasPrefix("type something") }
+    }
+
     /// What floats at the bottom: jump to latest, suggestions, an error, the answer card, the reply bar.
     private var bottomBar: some View {
-        VStack(spacing: 8) {
-            CommandSuggestions(commands: feed.commands, draft: $draft, palette: palette)
-                .padding(.horizontal, 12)
-            CompactChip(draft: $draft, palette: palette, fraction: feed.usage?.fraction, state: state, agent: agent)
-            if agent == .claude, let newer = feed.newerAgent, newer != dismissedUpdate {
-                UpdateBanner(running: feed.agentVersion, installed: newer, needs: feed.modelsNeedingUpdate, palette: palette,
-                             canUpdate: canType && state != "working") {
-                    restartAgent()
-                } dismiss: {
-                    dismissedUpdate = newer
-                }
-                .padding(.horizontal, 12)
-                .transition(arrival)
-            }
-            if agent == .antigravity, feed.statusLineOff {
-                StatusLineBanner(palette: palette, canTurnOn: canType && state != "working") {
-                    Task { @MainActor in
-                        await model.automate {
-                            model.type("/statusline")
-                            try? await Task.sleep(for: .milliseconds(150))
-                            model.press(.enter)
-                        }
-                    }
-                }
-                .padding(.horizontal, 12)
-                .transition(arrival)
-            }
-            if let session { CoreUpdateBanner(session: session) }
-            if let sendError {
-                Label(sendError, systemImage: "exclamationmark.triangle")
-                    .font(.footnote)
-                    .foregroundStyle(palette.secondary)
-                    .padding(.horizontal, 20)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if ReplyDrafts.hasUnsent(for: draftKey), ReplyDrafts.text(for: draftKey) == draft {
-                Label("Not sent — tap Send to try again", systemImage: "exclamationmark.circle")
-                    .font(.footnote)
-                    .foregroundStyle(palette.secondary)
-                    .padding(.horizontal, 20)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if let reset = limitReset {
-                LimitBar(reset: reset, scheduler: limitScheduler,
-                         handOff: canHandOff ? { handOffAtLimit = true; showingHandOff = true } : nil, draft: $draft, palette: palette)
-                    .transition(arrival)
-            }
+        let approving = phoneApproval
+        return VStack(spacing: 8) {
+            if !approving { composerExtras }
+
             if let terminal, terminal.isLive {
                 // Not while a question card is open: the cards answer it, and the screen-guessed
                 // buttons (Yes, No, Return, Esc) only showed without the question.
@@ -1025,10 +1011,12 @@ struct ChatView: View {
                     // The demo's Codex question is answered from its card and the reply box: its
                     // made-up terminal has no menu for the screen-read buttons to press.
                     let demo = session?.host.isDemo == true
-                    AnswerSlot(terminal: terminal, model: model, cap: max(160, chatHeight * 0.4),
+                    AnswerSlot(terminal: terminal, model: model, approving: approving, cap: max(160, chatHeight * 0.4),
                                blocked: state == "blocked" && !questionOpen && !(demo && openCodexQuestion != nil), palette: palette,
-                               transition: arrival, scope: scope, demo: demo) { question, answer in
+                               transition: arrival, scope: demo ? nil : scope, demo: demo,
+                               rowID: session?.host.rowID(terminal.address)) { question, answer in
                         feed.recordDecision(question: question, answer: answer)
+                        guard !demo else { return }
                         ApprovalLog.record(
                             machine: session?.host.name ?? "", agent: terminal.status?.app ?? terminal.displayName,
                             question: question, answer: answer, source: .card,
@@ -1038,13 +1026,13 @@ struct ChatView: View {
                     }
                 }
             }
-            if !replyChips.isEmpty {
+            if !approving && !replyChips.isEmpty {
                 ReplyChips(chips: replyChips, draft: $draft, palette: palette, answer: openCodexQuestion.map { open in
                     { chip in answerCodexQuestion(chip, title: open.title, id: open.id) }
                 })
                     .transition(.opacity)
             }
-            inputBar
+            if !approving { inputBar }
         }
         .animation(motion, value: state)
         .animation(motion, value: replyChips)
@@ -1068,6 +1056,55 @@ struct ChatView: View {
         .frame(maxWidth: Self.readableWidth)
         .frame(maxWidth: .infinity)
         .background { shortcuts }
+    }
+
+    @ViewBuilder private var composerExtras: some View {
+        CommandSuggestions(commands: feed.commands, draft: $draft, palette: palette)
+            .padding(.horizontal, 12)
+        CompactChip(draft: $draft, palette: palette, fraction: feed.usage?.fraction, state: state, agent: agent)
+        if agent == .claude, let newer = feed.newerAgent, newer != dismissedUpdate {
+            UpdateBanner(running: feed.agentVersion, installed: newer, needs: feed.modelsNeedingUpdate, palette: palette,
+                         canUpdate: canType && state != "working") {
+                restartAgent()
+            } dismiss: {
+                dismissedUpdate = newer
+            }
+            .padding(.horizontal, 12)
+            .transition(arrival)
+        }
+        if agent == .antigravity, feed.statusLineOff {
+            StatusLineBanner(palette: palette, canTurnOn: canType && state != "working") {
+                Task { @MainActor in
+                    await model.automate {
+                        model.type("/statusline")
+                        try? await Task.sleep(for: .milliseconds(150))
+                        model.press(.enter)
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+            .transition(arrival)
+        }
+        if let session { CoreUpdateBanner(session: session) }
+        if let sendError {
+            Label(sendError, systemImage: "exclamationmark.triangle")
+                .font(.footnote)
+                .foregroundStyle(palette.secondary)
+                .padding(.horizontal, 20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if ReplyDrafts.hasUnsent(for: draftKey), ReplyDrafts.text(for: draftKey) == draft {
+            Label("Not sent — tap Send to try again", systemImage: "exclamationmark.circle")
+                .font(.footnote)
+                .foregroundStyle(palette.secondary)
+                .padding(.horizontal, 20)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        if let reset = limitReset {
+            LimitBar(reset: reset, scheduler: limitScheduler,
+                     handOff: canHandOff ? { handOffAtLimit = true; showingHandOff = true } : nil, draft: $draft, palette: palette)
+                .transition(arrival)
+        }
     }
 
     /// The last message's id, and whether the agent is still working on it.
@@ -1105,7 +1142,7 @@ struct ChatView: View {
             Button("Send") { send() }
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(draft.isBlank && attachments.isEmpty || !canType)
-            Button("Stop") { model.press(.escape) }
+            Button("Stop") { stopReply() }
                 .keyboardShortcut(.escape, modifiers: [])
                 .disabled(state != "working")
             Button("Search") {
@@ -1509,13 +1546,13 @@ struct ChatView: View {
         }
     }
 
-    private var liveRunID: String? { LiveRun.id(items: feed.items, working: state == "working") }
+    private var liveRunID: String? { LiveRun.id(items: feed.items, working: state == "working", output: feed.toolOutput, failed: feed.toolFailed) }
 
     /// The line under the working phrase: the step running now (its own row above only lists the
     /// finished ones), else herdr's status, which is mostly that same step between tool calls.
     private var workingDetail: String? {
-        if liveRunID != nil, let last = feed.items.last, feed.toolOutput[last.id] == nil,
-           case .tool(let name, let summary) = last.kind {
+        if let last = feed.items.last, case .tool(let name, let summary) = last.kind {
+            guard liveRunID != nil else { return nil }
             return ToolRun.title([ToolRun.Step(id: "", name: name, summary: summary)])
         }
         return terminal?.status?.msg ?? terminal?.status?.title
@@ -1666,6 +1703,13 @@ struct ChatView: View {
                         NamedImages(paths: images, palette: palette,
                                     exists: { await loader.existing($0) },
                                     load: { await loader.loadImage($0) })
+                    }
+                    let videos = FileLoader.videoPaths(in: text)
+                    if !videos.isEmpty, let session, !session.host.isDemo {
+                        let loader = FileLoader(windows: session.isWindowsHost) { try await session.commandOutput($0) }
+                        NamedVideos(paths: videos, palette: palette,
+                                    exists: { await loader.existing($0) },
+                                    load: { await loader.loadVideo($0) })
                     }
                 }
                 // Full width, leading: on the Mac's chat table a narrower stack was centered.
@@ -1953,7 +1997,7 @@ struct ChatView: View {
                 // One button in one place: stop while the agent works and nothing is typed, send otherwise.
                 let stops = state == "working" && draft.isBlank && attachments.isEmpty
                 Button {
-                    if stops { model.press(.escape) } else { send() }
+                    if stops { stopReply() } else { send() }
                 } label: {
                     Image(systemName: stops ? "stop.fill" : "arrow.up")
                         .font(stops ? .footnote : .body.weight(.semibold))
@@ -2144,6 +2188,11 @@ struct ChatView: View {
         return outbox
     }
 
+    private func stopReply() {
+        if feed.demoReply != nil { feed.cancelDemoReply() }
+        else { model.press(.escape) }
+    }
+
     /// `interrupting`: stop the agent first (Esc), then send, instead of queueing behind its work.
     private func send(interrupting: Bool = false) {
         var text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2191,7 +2240,15 @@ struct ChatView: View {
         attachments = []
         sendError = nil
         sent += 1
-        if session?.host.isDemo == true { feed.demoUserSaid(text) }
+        if session?.host.isDemo == true {
+            for image in images {
+                feed.applyDemo(["t": "image", "id": image.id.uuidString, "role": "user",
+                                "mime": "image/jpeg", "data": image.data.base64EncodedString()])
+            }
+            feed.demoUserSaid(text.isEmpty ? "Shared an attachment" : text)
+            scrollToLatest(animated: false)
+            return
+        }
         if state == "working", interrupting { pushes += 1 }
         prepared().send(text: text, images: images, interrupting: interrupting) { error in
             // Nothing is sent; the reply comes back so it can be sent again.
@@ -2212,8 +2269,10 @@ struct ChatView: View {
 /// assistant message (or anything else) after it, or the agent leaving "working", ends it.
 enum LiveRun {
     /// The live run's row id ("tools-" + the id of its first item), or nil.
-    static func id(items: [ChatFeed.Item], working: Bool) -> String? {
-        guard working, let last = items.last, case .tool = last.kind else { return nil }
+    static func id(items: [ChatFeed.Item], working: Bool, output: [String: String] = [:],
+                   failed: Set<String> = []) -> String? {
+        guard working, let last = items.last, case .tool = last.kind,
+              output[last.id] == nil, !failed.contains(last.id) else { return nil }
         var first = last.id
         for item in items.reversed() {
             guard case .tool = item.kind else { break }
@@ -2699,7 +2758,7 @@ struct ToolRun: View {
                     if waiting {
                         Text("Waiting for approval · " + (steps.last?.summary.split(separator: "\n").first.map(String.init) ?? ""))
                             .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Color.needsYou)
+                            .foregroundStyle(palette.accent)
                             .lineLimit(1)
                     } else if running {
                         Text("Running…")
@@ -3265,7 +3324,7 @@ private struct QuestionCard: View {
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text(letter).font(.footnote.weight(.semibold).monospaced())
-                            .foregroundStyle(picked ? palette.onAccentFill.opacity(0.8) : palette.secondary)
+                            .foregroundStyle(picked ? palette.onAccent : palette.secondary)
                         VStack(alignment: .leading, spacing: 2) {
                             // Centered on the title, not on its baseline: by baseline the pill's
                             // padding hung below the line and crowded the description.
@@ -3275,14 +3334,14 @@ private struct QuestionCard: View {
                                     Text("Recommended")
                                         .font(.caption2.weight(.semibold))
                                         .padding(.horizontal, 7).padding(.vertical, 2)
-                                        .foregroundStyle(picked ? palette.onAccentFill : palette.accent)
-                                        .background((picked ? palette.onAccentFill : palette.accent).opacity(0.15), in: Capsule())
+                                        .foregroundStyle(picked ? palette.onAccent : palette.accent)
+                                        .overlay(Capsule().stroke((picked ? palette.onAccent : palette.accent).opacity(0.55)))
                                 }
                             }
                             if index < details.count, !details[index].isEmpty {
                                 Text(details[index])
                                     .font(.footnote)
-                                    .foregroundStyle(picked ? palette.onAccentFill.opacity(0.8) : palette.secondary)
+                                    .foregroundStyle(picked ? palette.onAccent : palette.secondary)
                                     .multilineTextAlignment(.leading)
                             }
                         }
@@ -3293,7 +3352,7 @@ private struct QuestionCard: View {
                             ProgressView().controlSize(.small).accessibilityLabel("Sending")
                         }
                     }
-                    .foregroundStyle(picked ? palette.onAccentFill : palette.text)
+                    .foregroundStyle(picked ? palette.onAccent : palette.text)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .frame(minHeight: PlatformMetrics.controlHeight)
@@ -3303,7 +3362,7 @@ private struct QuestionCard: View {
                 }
                 .buttonStyle(PressStyle())
                 .disabled(answer != nil || !enabled || sending != nil)
-                .opacity(answer != nil && !picked ? 0.5 : 1)
+                .accessibilityAddTraits(picked ? .isSelected : [])
             }
             if multi, answer == nil {
                 Button {
@@ -3351,7 +3410,7 @@ private struct QuestionCard: View {
                             Image(systemName: "arrow.up")
                                 .font(.callout.weight(.bold))
                                 .frame(width: 30, height: 30)
-                                .foregroundStyle(empty ? palette.secondary : palette.onAccentFill)
+                                .foregroundStyle(empty ? palette.secondary : palette.onAccent)
                                 .background(empty ? palette.bubble : palette.accent, in: Circle())
                         }
                         .buttonStyle(PressStyle())
@@ -3457,6 +3516,7 @@ private struct ReadingSpinner: View {
 private struct AnswerSlot: View {
     let terminal: Terminal
     let model: TerminalScreenModel
+    let approving: Bool
     /// The most height a card here may take (it scrolls inside past that).
     let cap: CGFloat
     let blocked: Bool
@@ -3464,6 +3524,7 @@ private struct AnswerSlot: View {
     let transition: AnyTransition
     var scope: ApprovalScope? = nil
     var demo = false
+    var rowID: String?
     let record: (String, String) -> Void
 
     var body: some View {
@@ -3475,10 +3536,13 @@ private struct AnswerSlot: View {
            let steps = AnswerParser.trustSteps(in: model.textLines, folder: folder) {
             TrustingFolder(model: model, folder: folder, steps: steps, palette: palette).transition(transition)
         } else if (blocked && terminal.status?.kind != "auth") || model.inLogin || auth || approval {
-            CappedHeight(cap: cap) {
-                AnswerCard(status: terminal.status, model: model, palette: palette, scope: scope, demo: demo) { record($0, $1) }
+            let card = AnswerCard(status: terminal.status, model: model, palette: palette, scope: scope,
+                                  demo: demo, rowID: rowID, approving: approving) { record($0, $1) }
+            if approving {
+                card.transition(transition)
+            } else {
+                CappedHeight(cap: cap) { card }.transition(transition)
             }
-            .transition(transition)
         } else if model.menuOpen, ["idle", "done"].contains(terminal.status?.state) {
             // "done": a finished turn not yet looked at; the agent is just as much at rest.
             CappedHeight(cap: cap) { MenuCard(model: model, palette: palette) }.transition(transition)
@@ -3955,6 +4019,36 @@ private struct StatusLineBanner: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(palette.bubble, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
+/// Terminals the agent started, under its working line: title, status, tap to open.
+struct ChatHelperRows: View {
+    let helpers: [Terminal]
+    let host: UUID?
+    let palette: ChatPalette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(helpers) { helper in
+                Button {
+                    guard let host else { return }
+                    NotificationCenter.default.post(name: RestartCommand.openTerminal, object: nil,
+                                                    userInfo: ["host": host, "address": helper.address])
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "terminal").font(.caption)
+                        Text(AgentsOrdering.title(helper)).font(.footnote.weight(.semibold)).lineLimit(1)
+                        Text("· " + HelperRows.status(helper)).font(.footnote).lineLimit(1)
+                    }
+                    .foregroundStyle(palette.secondary)
+                    .frame(minHeight: 28)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("helper-" + helper.address)
+            }
+        }
     }
 }
 

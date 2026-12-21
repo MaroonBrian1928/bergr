@@ -3,50 +3,29 @@ import Testing
 import UserNotifications
 @testable import bergr
 
-/// Answering from a notification through the relay. The envelope vector is shared with
-/// RemoteAnswerTests in scripts/test_bergr_notify.py (bergrTests/answer-envelope-vector.json).
+/// Answering from a notification through the relay (v5 envelopes; the shared vector is in PushV3Tests).
 @MainActor
 struct RemoteAnswerTests {
-    private static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     private let id = "0123456789abcdef0123456789abcdef"
     private let key = Data((0..<64).map { UInt8($0) })
 
-    private func vector() throws -> [String: Any] {
-        let data = try Data(contentsOf: Self.root.appendingPathComponent("bergrTests/answer-envelope-vector.json"))
-        return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-    }
-
-    @Test func sharedVectorOpensAndSealsByteForByte() throws {
-        let v = try vector()
-        let key = Data(0..<64)  // see "keyBytes" in the vector file
-        let nonce = try #require(Data(base64Encoded: v["nonce"] as! String))
-        let machine = v["machine"] as! String, id = v["id"] as! String
-        for c in v["cases"] as! [[String: Any]] {
-            let expected: PushAlertKey.AnswerChoice = (c["choice"] as? String).map { $0 == "yes" ? .yes : .no }
-                ?? .option(c["choice"] as! Int)
-            let blob = try #require(Data(base64Encoded: c["e"] as! String))
-            #expect(PushAlertKey.openAnswer(blob, machine: machine, answerID: id, key: key) == expected)
-            #expect(PushAlertKey.sealAnswer(expected, machine: machine, answerID: id, key: key, nonce: nonce) == blob)
-        }
-    }
-
     @Test func tamperedOrRebound() throws {
-        let blob = try #require(PushAlertKey.sealAnswer(.yes, machine: "M1", answerID: id, key: key))
-        #expect(PushAlertKey.openAnswer(blob, machine: "M1", answerID: id, key: key) == .yes)
-        var flipped = blob
-        flipped[20] ^= 1
-        #expect(PushAlertKey.openAnswer(flipped, machine: "M1", answerID: id, key: key) == nil)
-        #expect(PushAlertKey.openAnswer(blob, machine: "M2", answerID: id, key: key) == nil)
-        #expect(PushAlertKey.openAnswer(blob, machine: "M1", answerID: String(repeating: "f", count: 32), key: key) == nil)
-        #expect(PushAlertKey.openAnswer(blob, machine: "M1", answerID: id, key: Data(count: 64)) == nil)
-        // Two seals differ (fresh nonce).
-        #expect(PushAlertKey.sealAnswer(.yes, machine: "M1", answerID: id, key: key) != blob)
+        let e = try #require(PushAlertKey.sealAnswer(.yes, machine: "M1", answerID: id, key: key))
+        #expect(PushAlertKey.openAnswer(e, machine: "M1", answerID: id, key: key) == .yes)
+        var blob = try #require(Data(base64Encoded: e))
+        blob[20] ^= 1
+        #expect(PushAlertKey.openAnswer(blob.base64EncodedString(), machine: "M1", answerID: id, key: key) == nil)
+        #expect(PushAlertKey.openAnswer(e, machine: "M2", answerID: id, key: key) == nil)
+        #expect(PushAlertKey.openAnswer(e, machine: "M1", answerID: String(repeating: "f", count: 32), key: key) == nil)
+        #expect(PushAlertKey.openAnswer(e, machine: "M1", answerID: id, key: Data(count: 64)) == nil)
+        #expect(PushAlertKey.sealAnswer(.yes, machine: "M1", answerID: id, key: key) != e)
     }
 
     @Test func alertCarriesAnswerID() throws {
-        let alert = PushAlertKey.Alert(title: "t", body: "b", q: AnswerQuestion(title: "q", options: ["Yes", "No"], keys: true), a: id)
-        let blob = try #require(PushAlertKey.encrypt(alert, key: key))
-        #expect(PushAlertKey.decrypt(blob, key: key)?.a == id)
+        let alert = PushAlertKey.Alert(t: "t", b: "b", addr: "t1", k: "alert", i: id, x: 2_000_000_000,
+                                       q: AnswerQuestion(title: "q", options: ["Yes", "No"], keys: true), a: id)
+        let e = try #require(PushAlertKey.sealAlert(alert, machine: "M1", key: key))
+        #expect(PushAlertKey.openAlert(e, machine: "M1", key: key)?.a == id)
     }
 
     @Test func remoteCategoryIsBackgroundButLocked() throws {
@@ -111,19 +90,20 @@ struct RemoteAnswerTests {
     @Test func senderPostsSealedEnvelope() async throws {
         nonisolated(unsafe) var seen: URLRequest?
         let sender = RemoteAnswerSender(
-            relay: URL(string: "https://relay.test")!, secret: { "s3cret" }, key: { key },
+            relay: URL(string: "https://relay.test")!, secret: { "s3cret" }, resolve: { $0 == "HOST" ? ("M1", key) : nil },
             post: { seen = $0; return 204 })
-        #expect(await sender.send(machine: "M1", answerID: id, choice: .no))
+        #expect(await sender.send(machine: "HOST", answerID: id, choice: .no))
         let req = try #require(seen)
         #expect(req.url?.absoluteString == "https://relay.test/v1/answer")
         #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer s3cret")
         let body = try #require(try JSONSerialization.jsonObject(with: req.httpBody ?? Data()) as? [String: String])
-        #expect(body["machine"] == "M1" && body["id"] == id)
+        #expect(body["m"] == "M1" && body["id"] == id && body["machine"] == nil)
         #expect(!(String(data: req.httpBody!, encoding: .utf8)!.contains("\"no\"")))  // relay never sees the choice
-        let blob = try #require(Data(base64Encoded: body["e"]!))
-        #expect(PushAlertKey.openAnswer(blob, machine: "M1", answerID: id, key: key) == .no)
-        let failing = RemoteAnswerSender(relay: URL(string: "https://relay.test")!, secret: { "s" }, key: { key }, post: { _ in 500 })
-        #expect(await failing.send(machine: "M1", answerID: id, choice: .yes) == false)
+        #expect(PushAlertKey.openAnswer(body["e"]!, machine: "M1", answerID: id, key: key) == .no)
+        let failing = RemoteAnswerSender(relay: URL(string: "https://relay.test")!, secret: { "s" }, resolve: { _ in ("M1", key) }, post: { _ in 500 })
+        #expect(await failing.send(machine: "HOST", answerID: id, choice: .yes) == false)
+        let unknown = RemoteAnswerSender(relay: URL(string: "https://relay.test")!, secret: { "s" }, resolve: { _ in nil }, post: { _ in 204 })
+        #expect(await unknown.send(machine: "X", answerID: id, choice: .yes) == false)
     }
 
     @Test func helperVersionPersisted() throws {
@@ -144,7 +124,7 @@ struct RemoteAnswerTests {
 
     @Test func liveActivityAnswersOnlyYesOrNo() {
         func r(_ label: String, _ key: String) -> AnswerRequest {
-            AnswerRequest(host: "H", address: "t1", question: "q", number: 1, label: label, key: key)
+            AnswerRequest(host: "H", address: "t1", question: "q", number: 1, label: label, key: key, answerID: id)
         }
         #expect(RemoteAnswer.intentChoice(r("Yes", "y")) == .yes)
         #expect(RemoteAnswer.intentChoice(r("No, and tell Claude", "")) == .no)

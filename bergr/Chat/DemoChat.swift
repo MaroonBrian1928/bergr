@@ -95,8 +95,10 @@ enum DemoChat {
         case DemoBeat.upgradeAgent: upgrade
         case DemoBeat.cacheAgent: cache
         case DemoBeat.flakyTestAgent: flakyTest
-        // A terminal started in the demo: the sample of its kind.
-        default: agent == .codex ? upgrade : website
+        default:
+            Conversation(backlog: [Self.agent("welcome-" + address, 0, "Simulated \(agent.displayName) chat. Send a message to try a reply. No commands will run.")],
+                         usage: usage(model: "Demo", used: 0, limit: 100_000, plan: agent == .claude ? .claude : agent == .codex ? .codex : nil),
+                         commands: agent == .claude ? claudeCommands : agent == .codex ? codexCommands : [])
         }
     }
 
@@ -131,12 +133,12 @@ enum DemoChat {
              FAIL  src/components/Header.test.tsx
               ● Header › matches the snapshot
                 - <nav class="header">
-                + <nav class="header"><button aria-label="Theme">
+                + <nav><button aria-label="Theme">
 
              Test Files  1 failed | 7 passed (8)
                   Tests  1 failed | 47 passed (48)
             """, failed: true),
-            tool("b-t8", "Bash", "Update the Header snapshot\nnpx vitest run Header -u"),
+            tool("b-t8", "Bash", "Update the Header snapshot\nnpx test-runner run Header -u"),
             out("b-t8", " Snapshots  1 updated\n Tests  9 passed (9)"),
             agent("b-a3", 21, "One test failed, and it's the expected one: the header's snapshot didn't have the new button yet. I updated the snapshot. Running everything again."),
             tool("b-t9", "Bash", "Run the tests\nnpm test"),
@@ -153,21 +155,21 @@ enum DemoChat {
             agent("b-a4", 19, "All 48 pass. Checking how big the change is."),
             tool("b-t10", "Bash", "Check what changed\ngit diff --stat"),
             out("b-t10", """
-             src/components/Header.tsx        |  14 ++++++----
-             src/components/ThemeToggle.tsx   |  58 ++++++++++++++++
+             src/components/Header.tsx      | 14 +++--
+             src/components/ThemeToggle.tsx | 58 +++++
              src/styles/buttons.css           |   8 ++--
              src/styles/cards.css             |   6 ++--
-             src/styles/theme.css             |  41 ++++++++++-
+             src/styles/theme.css           | 41 ++++-
              …
-             20 files changed, 212 insertions(+), 61 deletions(-)
+             20 files changed, +212 -61
             """),
             agent("b-a5", 18, "20 files, most of them one-line swaps from fixed colors to tokens. Last, a production build."),
-            tool("b-t11", "Bash", "Build the site\nnpm run build"),
+            tool("b-t11", "Bash", "Build the site\n./scripts/build"),
             out("b-t11", """
-            vite v7.1.2 building for production...
+            Building for production...
             ✓ 412 modules transformed.
-            dist/assets/index-C3kq.css    31.82 kB │ gzip:  6.90 kB
-            dist/assets/index-Bx7d.js    214.37 kB │ gzip: 68.11 kB
+            index.css   31.82 kB │ gzip:  6.90 kB
+            index.js   214.37 kB │ gzip: 68.11 kB
             ✓ built in 3.41s
             """),
             agent("b-a6", 6, """
@@ -178,7 +180,7 @@ enum DemoChat {
 
             Dark mode toggle is ready. It follows the system setting by default.
             """),
-        ], usage: usage(model: "claude-opus-5-5", used: 80_000, limit: 200_000, plan: .claude), commands: claudeCommands)
+        ], usage: usage(model: "Demo Large", used: 80_000, limit: 200_000, plan: .claude), commands: claudeCommands)
     }
 
     /// Claude Code on the shop API: it wrote an endpoint and waits for permission to run the
@@ -190,7 +192,7 @@ enum DemoChat {
             agent("a-a1", 41, "I'll check how orders are stored before adding anything."),
             tool("a-t1", "Read", "src/models/order.ts"),
             tool("a-t2", "Grep", "total in src/routes/"),
-            out("a-t2", "src/routes/orders.ts:88:  const total = sum(items)\nsrc/routes/cart.ts:41:  total: sum(cart.items)"),
+            out("a-t2", "orders.ts:88: const total = sum(items)\ncart.ts:41: total: sum(cart.items)"),
             tool("a-t3", "Read", "migrations/0042_shipping.sql"),
             agent("a-a2", 38, """
             Totals aren't stored anywhere: `GET /orders/:id` adds up the line items each time. I'll store them once:
@@ -213,7 +215,7 @@ enum DemoChat {
              ✓ handles an order without items
              ✓ 404s for an unknown order
              ✓ reads totals from the column
-             ✓ matches the old computation for 500 orders
+             ✓ matches 500 previous totals
 
              Tests  6 passed (6)
             """),
@@ -262,7 +264,7 @@ enum DemoChat {
             Stage(beat: DemoBeat.migrationSkipped, after: nil, events: [
                 live(0.3, agent("a-a7", 0, "Okay, I haven't run it. The migration is in `migrations/0043_order_totals.sql` for when you're ready. Until then the new endpoint fails on dev.")),
             ]),
-        ], usage: usage(model: "claude-opus-5-5", used: 52_300, limit: 200_000, plan: .claude), commands: claudeCommands)
+        ], usage: usage(model: "Demo Large", used: 52_300, limit: 200_000, plan: .claude), commands: claudeCommands)
     }
 
     /// Codex on the infra repo, at work: the one live run. Its steps follow the terminal's status
@@ -274,8 +276,8 @@ enum DemoChat {
              "state": state, "steps": steps, "summary": summary]
         }
         func steps(_ done: Int) -> Event {
-            let texts = ["Back up the staging cluster", "Check compatibility", "Upgrade with pg_upgrade --link",
-                         "Run the tests against Postgres 18"]
+            let texts = ["Back up the staging cluster", "Check compatibility", "Upgrade with db-upgrade --link",
+                         "Run the tests against Database 18"]
             return plan(texts.enumerated().map { ($1, $0 < done ? "completed" : $0 == done ? "in_progress" : "pending") })
         }
         let checks = ["Checking cluster versions       ok", "Checking database connection    ok",
@@ -286,25 +288,25 @@ enum DemoChat {
                        "jobs/search       29 passed", "migrations        47 passed", "212 passed, 0 failed in 48.1s"]
         func passed(_ n: Int) -> Event { out(tests, passing.prefix(n).joined(separator: "\n")) }
         return Conversation(backlog: [
-            user("c-u1", 34, "Upgrade the staging database to Postgres 18 and make sure nothing breaks."),
+            user("c-u1", 34, "Upgrade the staging database to version 18 and make sure nothing breaks."),
             agent("c-a1", 34, "I'll take a dump first, then check compatibility before touching the cluster."),
-            tool("c-t1", "shell", "psql -c 'select version()'"),
-            out("c-t1", "PostgreSQL 17.4 on x86_64-pc-linux-gnu"),
-            tool("c-t2", "shell", "pg_dumpall > /backups/pre-18.sql"),
+            tool("c-t1", "shell", "db -c 'select version()'"),
+            out("c-t1", "Database 17.4 on x86_64-pc-linux-gnu"),
+            tool("c-t2", "shell", "db-dump > /backups/pre-18.sql"),
             tool("c-t3", "shell", "ls -lh /backups/pre-18.sql"),
-            out("c-t3", "-rw-r--r-- 1 postgres postgres 2.1G pre-18.sql"),
+            out("c-t3", "-rw-r--r-- 1 db db 2.1G pre-18.sql"),
             ["t": "msg", "id": idPrefix + "c-n1", "role": "note", "text": "Used memory: staging backups live in /backups, not the app volume"],
             agent("c-a2", 6, "The dump is 2.1 GB in `/backups/pre-18.sql`. Two sub-agents are reading what changed for our extensions and settings between 17 and 18 while I run the checks."),
             steps(1),
             tool("c-s1t", "spawn_agent", "Check the extensions against 18"),
             tool("c-s2t", "spawn_agent", "Review renamed settings"),
-            tool(check, "shell", "pg_upgrade --check -b /usr/lib/postgresql/17/bin -B /usr/lib/postgresql/18/bin"),
-            sub("c-s1", "c-s1t", "Check extensions", "running", 3, "Reading the pg_stat_statements changelog"),
-            sub("c-s2", "c-s2t", "Review settings", "running", 2, "Comparing postgresql.conf with the 18 defaults"),
+            tool(check, "shell", "db-upgrade --check --from 17 --to 18"),
+            sub("c-s1", "c-s1t", "Check extensions", "running", 3, "Reading the statistics changelog"),
+            sub("c-s2", "c-s2t", "Review settings", "running", 2, "Comparing database.conf with the 18 defaults"),
         ], stages: [
             Stage(beat: DemoBeat.upgradeChecks, after: nil, events: [
                 live(1.5, checked(1)),
-                live(1.2, sub("c-s1", "c-s1t", "Check extensions", "running", 5, "pg_stat_statements and pgcrypto both ship with 18")),
+                live(1.2, sub("c-s1", "c-s1t", "Check extensions", "running", 5, "statistics and encryption both ship with 18")),
                 live(1.3, checked(2)),
                 live(1.5, sub("c-s2", "c-s2t", "Review settings", "running", 4, "One setting was renamed in 18")),
                 live(1.5, checked(3)),
@@ -315,7 +317,7 @@ enum DemoChat {
                 live(0, sub("c-s1", "c-s1t", "Check extensions", "done", 6, "All four extensions have builds for 18")),
                 live(0, sub("c-s2", "c-s2t", "Review settings", "done", 5, "Only vacuum_buffer_usage_limit needs a new value")),
                 live(0.4, steps(2)),
-                live(0.6, tool(link, "shell", "pg_upgrade --link -b /usr/lib/postgresql/17/bin -B /usr/lib/postgresql/18/bin")),
+                live(0.6, tool(link, "shell", "db-upgrade --link --from 17 --to 18")),
                 live(2, out(link, "Dumping global objects          ok")),
                 live(2.5, out(link, "Dumping global objects          ok\nRestoring schemas               ok")),
                 live(2.5, out(link, "Dumping global objects          ok\nRestoring schemas               ok\nLinking relation files          ok")),
@@ -333,10 +335,10 @@ enum DemoChat {
                 live(0, passed(6)),
                 live(0.3, steps(4)),
                 live(0.5, agent("c-a3", 0, """
-                Staging is on **Postgres 18.1** and every check is green.
+                Staging is on **Database 18.1** and every check is green.
 
                 ```sh
-                $ psql -c 'show server_version'
+                $ db -c 'show server_version'
                  18.1
                 ```
 
@@ -345,7 +347,7 @@ enum DemoChat {
                 - All 212 tests pass against the new server.
                 """)),
             ]),
-        ], usage: usage(model: "gpt-6.1-sol", used: 198_560, limit: 272_000, plan: .codex), commands: codexCommands)
+        ], usage: usage(model: "Demo Standard", used: 198_560, limit: 272_000, plan: .codex), commands: codexCommands)
     }
 
     /// Codex in a worktree of the shop API: it measured, prepared the change and asks where the
@@ -355,8 +357,8 @@ enum DemoChat {
             user("d-u1", 75, "The catalog page fetches every product image again on each visit. Cache them."),
             agent("d-a1", 75, "I'll measure first, so we know what the cache has to hold."),
             tool("d-t1", "shell", "rg -n productImage src/"),
-            out("d-t1", "src/routes/products.ts:31:  const image = await productImage(id)\nsrc/images/fetch.ts:9:export async function productImage(id) {"),
-            tool("d-t2", "shell", "node scripts/measure-catalog.js"),
+            out("d-t1", "products.ts:31: await productImage(id)\nfetch.ts:9: async function productImage(id)"),
+            tool("d-t2", "shell", "./scripts/measure-catalog"),
             out("d-t2", """
             GET /catalog
               image requests      212
@@ -369,12 +371,12 @@ enum DemoChat {
             One catalog page makes **212 image requests** (38 MB), and none of them hit a cache. I added an `ImageCache` interface and sent the fetch path through it. Where the bytes live is the open choice:
 
             - **On disk**: simple and survives restarts, but each of the three API servers keeps its own copy.
-            - **In Redis**: shared by all three, and needs a size limit so it can't push out sessions.
+            - **Shared cache**: shared by all three, and needs a size limit so it can't push out sessions.
             """),
             tool("d-t3", "apply_patch", "src/images/cache.ts"),
             tool("d-t4", "apply_patch", "src/routes/products.ts"),
             ["t": "question", "id": cacheQuestion, "title": DemoBeat.cacheQuestion,
-             "options": ["In Redis (Recommended)", "On disk"],
+             "options": ["Shared cache (Recommended)", "On disk"],
              "details": ["Shared by all three servers, with a size limit so it can't push out sessions.",
                          "Simple and survives restarts, but each server keeps its own copy."],
              "header": "Image cache", "async": true, "group": idPrefix + "d-q", "index": 0, "count": 1],
@@ -390,7 +392,7 @@ enum DemoChat {
                 live(0, out("d-t6", " ✓ stores an image on first fetch\n ✓ serves the second fetch from the cache\n ✓ evicts the oldest image at the size limit\n\n Tests  3 passed (3)")),
                 live(0.4, agent("d-a4", 0, "Product images are cached now. A second visit to the catalog makes **4** image requests instead of 212, and the page completes in 0.9 s.")),
             ]),
-        ], usage: usage(model: "gpt-6.1-sol", used: 61_300, limit: 272_000, plan: .codex), commands: codexCommands)
+        ], usage: usage(model: "Demo Standard", used: 61_300, limit: 272_000, plan: .codex), commands: codexCommands)
     }
 
     static let cacheQuestion = idPrefix + "d-q-q0"
@@ -399,11 +401,11 @@ enum DemoChat {
     static var flakyTest: Conversation {
         var events: [Event] = [
             user("e-u1", 190, "The checkout test fails about one run in ten on CI. Find out why and fix it."),
-            tool("e-t1", "run_command", "npx vitest run checkout --repeat 50"),
+            tool("e-t1", "run_command", "npx test-runner run checkout --repeat 50"),
             out("e-t1", """
-             FAIL  test\\checkout.test.ts (run 7, 19, 33, 41)
+             FAIL  checkout.test.ts (7, 19, 33, 41)
               ● checkout › charges the card once
-                expected mockPayment to be called 1 time, got 0
+                mockPayment calls: expected 1, got 0
 
              Runs  46 passed | 4 failed (50)
             """, failed: true),
@@ -411,7 +413,7 @@ enum DemoChat {
             tool("e-t3", "grep_search", "mockPayment in test\\"),
             agent("e-a1", 150, "It's a race. The test clicks **Pay** right after rendering, and in 4 of 50 runs the payment mock hasn't registered yet, so the click goes nowhere. The app is fine; the test has to wait for the mock."),
             tool("e-t4", "replace_file_content", "test\\checkout.test.ts"),
-            tool("e-t5", "run_command", "npx vitest run checkout --repeat 50"),
+            tool("e-t5", "run_command", "npx test-runner run checkout --repeat 50"),
             out("e-t5", """
              ✓ test\\checkout.test.ts (50 runs)
                ✓ checkout › charges the card once
@@ -427,7 +429,7 @@ enum DemoChat {
         }
         events.append(agent("e-a2", 125, "Fixed. The test now awaits `mockPayment.ready` before clicking, and 50 runs in a row pass. The picture is the checkout page as the test sees it at that moment."))
         return Conversation(backlog: events,
-                            usage: usage(model: "gemini-3.5-pro", used: 46_800, limit: 1_000_000, plan: nil),
+                            usage: usage(model: "Demo Extended", used: 46_800, limit: 1_000_000, plan: nil),
                             commands: [])
     }
 
@@ -555,7 +557,7 @@ enum DemoChat {
 
     /// `-bergr.demoLimit YES` (screenshots): Claude's session window is used up, so the chat shows
     /// the limit bar with Continue Then.
-    static let limitReached = UserDefaults.standard.bool(forKey: "bergr.demoLimit")
+    static let limitReached = debugFlag("bergr.demoLimit")
     static let claudeSession = limitReached ? 100.0 : 62.0, claudeWeekly = 41.0, codexSession = 18.0
 
     static func usage(model: String, used: Int, limit: Int, plan: Plan?) -> Event {
@@ -691,8 +693,8 @@ enum DemoChat {
         ], untracked: ["src/components/ThemeToggle.tsx"]),
         Repo(folder: DemoBeat.shopAPI, branch: "feature/order-totals", files: [("src/routes/index.ts", 2, 0)],
              untracked: ["migrations/0043_order_totals.sql", "src/routes/orderTotals.ts", "test/orderTotals.test.ts"]),
-        Repo(folder: DemoBeat.infra, branch: "main", files: [("postgres/staging.conf", 3, 2)]),
-        Repo(folder: DemoBeat.cacheWorktree, branch: "codex/cache-images", worktreeOf: "/home/demo/projects/shop-api",
+        Repo(folder: DemoBeat.infra, branch: "main", files: [("database/staging.conf", 3, 2)]),
+        Repo(folder: DemoBeat.cacheWorktree, branch: "feature/cache-images", worktreeOf: "/home/demo/projects/shop-api",
              files: [("src/routes/products.ts", 6, 2)], untracked: ["src/images/cache.ts"]),
         Repo(folder: DemoBeat.windowsWebsite, branch: "fix/flaky-checkout", files: [("test/checkout.test.ts", 3, 1)]),
     ]
@@ -834,7 +836,7 @@ enum DemoChat {
                 box(rect, name)
                 arrow(from: CGPoint(x: rect.midX, y: rect.maxY + 8), to: CGPoint(x: 300 + CGFloat(i - 1) * 50, y: 372))
             }
-            box(CGRect(x: 190, y: 380, width: 220, height: 110), "Redis")
+            box(CGRect(x: 190, y: 380, width: 220, height: 110), "Shared cache")
             arrow(from: CGPoint(x: 300, y: 498), to: CGPoint(x: 300, y: 600))
             box(CGRect(x: 160, y: 608, width: 280, height: 100), "image store")
             NSAttributedString(string: "one cache for all three", attributes: [
@@ -867,6 +869,8 @@ extension ChatFeed {
         if turns > 0 { await runStress(turns: turns); return }
         #endif
         DemoChat.seed()
+        demoAddress = address
+        defer { cancelDemoReply() }
         /// A message that arrives now was written now.
         func stamped(_ event: DemoChat.Event) -> DemoChat.Event {
             guard event["t"] as? String == "msg" else { return event }
@@ -889,6 +893,7 @@ extension ChatFeed {
                         try? await Task.sleep(for: .milliseconds(100))
                         left -= .milliseconds(100)
                     }
+                    guard !Task.isCancelled else { return }
                     applyDemo(stamped(timed.event))
                 }
             }
@@ -896,62 +901,51 @@ extension ChatFeed {
         }
     }
 
-    /// More of the answer when the message asks for something long: several screens of it, to
-    /// see how a long reply lands (LongReplyTests).
-    static let longDemoTail = (1...6).map { n in
-        "Step \(n): check that each server reports the same build, that the cache is warm before the old process exits, and that the health checks stay green for five minutes; if any of them fails, roll that one server back on its own and leave the others where they are.\n\n"
-    }.joined()
+    func cancelDemoReply() {
+        if demoReply != nil { awaitingDemoDeployment = false }
+        demoReply?.cancel()
+        demoReply = nil
+        demoWorking = false
+    }
 
-    /// The fake agent hears a reply: it shows up, a few steps run, then an answer comes.
+    /// A follow-up stays in its scenario. Only an explicit deployment request starts that example.
     func demoUserSaid(_ text: String) {
-        let n = items.count
-        Task {
-            try? await Task.sleep(for: .milliseconds(700))
-            demoWorking = true
-            applyDemo(["t": "msg", "id": "demo-u\(n)", "role": "user", "text": text, "at": Date.now.timeIntervalSince1970.rounded()])
-            try? await Task.sleep(for: .milliseconds(900))
-            // Steps start one by one; output of the running one arrives, then grows.
-            applyDemo(["t": "tool", "id": "demo-t\(n)a", "name": "Bash", "summary": "Check the deploy log\ntail -50 /var/log/deploy.log"])
-            try? await Task.sleep(for: .milliseconds(800))
-            applyDemo(["t": "toolout", "id": "demo-t\(n)a", "text": "14:01:58 building alpha\n14:02:01 building beta"])
-            try? await Task.sleep(for: .milliseconds(800))
-            applyDemo(["t": "toolout", "id": "demo-t\(n)a", "text": "14:01:58 building alpha\n14:02:01 building beta\n14:02:03 gamma skipped (pinned)\n14:02:04 deploy finished, 0 errors"])
-            try? await Task.sleep(for: .milliseconds(700))
-            // A sub-agent starts, works for about four seconds (its steps count up), and finishes.
-            applyDemo(["t": "tool", "id": "demo-t\(n)s", "name": "Task", "summary": "Audit the pinned servers"])
-            let sub = ["t": "subagent", "id": "demo-s\(n)", "parent": "demo-t\(n)s", "name": "Audit pins", "kind": "Explore"] as [String: Any]
-            for (steps, said) in [(1, "Reading deploy/servers.toml"), (3, "Checking which servers are pinned"),
-                                  (5, "Comparing pins with the builds")] {
-                applyDemo(sub.merging(["state": "running", "steps": steps, "summary": said]) { $1 })
-                try? await Task.sleep(for: .milliseconds(1300))
+        cancelDemoReply()
+        let turn = UUID().uuidString
+        let request = text.lowercased()
+        let reply: String
+        if awaitingDemoDeployment {
+            awaitingDemoDeployment = false
+            reply = ["yes", "go ahead", "do it"].contains(request.trimmingCharacters(in: .whitespacesAndNewlines))
+                ? "The sample rollout finished. All three servers now show the same build."
+                : "The sample rollout is on hold. No servers changed."
+        } else if request.contains("deploy") {
+            awaitingDemoDeployment = true
+            let steps = request.contains("long") ? (1...8).map {
+                "Step \($0). Check the build on each server, warm the cache and verify that the health checks stay green before moving to the next server."
+            }.joined(separator: "\n\n") : ""
+            reply = "Two servers have the new build. A version pin kept gamma on the old build.\n\n" + steps + "\n\nWant me to roll gamma forward now?"
+        } else {
+            reply = switch demoAddress {
+            case DemoBeat.websiteAgent: request.contains("staging")
+                ? "The sample build passes all 48 tests. A staging run needs a connected machine."
+                : "The header now has a theme toggle. Open Changes to inspect the header and theme styles."
+            case DemoBeat.totalsAgent: "The totals endpoint reads the new column. The old table is a separate cleanup step."
+            case DemoBeat.upgradeAgent: "The staging upgrade includes a backup and 212 checks. Production is outside this demo."
+            case DemoBeat.cacheAgent: "The image cache example compares a shared cache with a disk cache on each server."
+            case DemoBeat.flakyTestAgent: "Waiting for the payment mock fixed the race in 50 sample runs. CI requires a connected machine."
+            default: "Message received. Connect your own machine to run a task."
             }
-            applyDemo(sub.merging(["state": "done", "steps": 6, "summary": "Only gamma is pinned, and it is stale"]) { $1 })
-            try? await Task.sleep(for: .milliseconds(500))
-            applyDemo(["t": "tool", "id": "demo-t\(n)b", "name": "Read", "summary": "deploy/servers.toml"])
-            try? await Task.sleep(for: .milliseconds(900))
-            applyDemo(["t": "toolout", "id": "demo-t\(n)b", "text": "[alpha]\nbuild = \"new\"\n[beta]\nbuild = \"new\"\n[gamma]\nbuild = \"old\"\npinned = true"])
-            try? await Task.sleep(for: .milliseconds(700))
-            applyDemo(["t": "tool", "id": "demo-t\(n)c", "name": "Bash", "summary": "Compare builds\nfor h in alpha beta gamma; do ssh $h app version; done"])
-            try? await Task.sleep(for: .milliseconds(1100))
-            applyDemo(["t": "toolout", "id": "demo-t\(n)c", "text": "alpha 2.4.1\nbeta 2.4.1\ngamma 2.3.9"])
-            try? await Task.sleep(for: .milliseconds(1100))
-            applyDemo(["t": "msg", "id": "demo-a\(n)", "role": "assistant", "at": Date.now.timeIntervalSince1970.rounded(), "text": """
-            Here's what I found about **\(text.prefix(40))**:
-
-            - The last deploy finished at 14:02 with no errors.
-            - `alpha` and `beta` are on the new build, `2.4.1`; `gamma` is still on the old one, `2.3.9`, because it is pinned in `deploy/servers.toml`.
-
-            The pin was added two weeks ago, probably to hold `gamma` back while the cache migration was running. That migration is done now, so the pin has no reason to stay, and keeping it means `gamma` slowly drifts away from the other two servers, which makes the next incident harder to reason about.
-
-            ```sh
-            deploy --only gamma
-            ```
-
-            Rolling it forward takes about a minute and does not drop connections, since the cache warms up before the old process exits. I would remove the pin in the same change so that the next deploy does not skip it again.
-
-            \(text.contains("long") ? Self.longDemoTail : "")Want me to roll `gamma` forward now?
-            """])
+        }
+        applyDemo(["t": "msg", "id": "demo-u" + turn, "role": "user", "text": text, "at": Date.now.timeIntervalSince1970])
+        demoWorking = true
+        demoReply = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(1200)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            applyDemo(["t": "msg", "id": "demo-a" + turn, "role": "assistant",
+                       "at": Date.now.timeIntervalSince1970, "text": "**Simulated reply**\n\n" + reply])
             demoWorking = false
+            demoReply = nil
         }
     }
 }
@@ -999,7 +993,7 @@ extension ChatFeed {
 
     func runStress(turns: Int) async {
         loadItems(Self.stressConversation(turns))
-        applyDemo(["t": "usage", "model": "claude-opus-5-5", "used": 70_512, "limit": 200_000])
+        applyDemo(["t": "usage", "model": "Demo Large", "used": 70_512, "limit": 200_000])
         let mode = UserDefaults.standard.string(forKey: "bergr.stressMode") ?? "stream"
         if mode == "quiet" || mode == "working" {
             demoWorking = mode == "working"
@@ -1034,7 +1028,7 @@ extension ChatFeed {
                 applyDemo(["t": "msg", "id": "sa\(n)", "role": "assistant", "text": text])
                 Self.stressEvents += 1
                 used += 7
-                if used % 5 == 0 { applyDemo(["t": "usage", "model": "claude-opus-5-5", "used": used, "limit": 200_000]) }
+                if used % 5 == 0 { applyDemo(["t": "usage", "model": "Demo Large", "used": used, "limit": 200_000]) }
                 try? await Task.sleep(for: pause)
             }
             demoWorking = false

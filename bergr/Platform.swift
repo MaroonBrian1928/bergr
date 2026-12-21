@@ -1,5 +1,6 @@
 import HerdrKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 #if os(iOS)
 import UIKit
@@ -87,9 +88,18 @@ extension PlatformImage {
 
 /// The system pasteboard.
 enum Pasteboard {
+    #if os(iOS)
+    /// Copies of terminal and chat text stay on this device (no Universal Clipboard) and clear
+    /// themselves after 10 minutes.
+    static let expiry: TimeInterval = 600
+    static func options(now: Date = .now) -> [UIPasteboard.OptionsKey: Any] {
+        [.localOnly: true, .expirationDate: now.addingTimeInterval(expiry)]
+    }
+    #endif
+
     static func copy(_ string: String) {
         #if os(iOS)
-        UIPasteboard.general.string = string
+        UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: string]], options: options())
         #else
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(string, forType: .string)

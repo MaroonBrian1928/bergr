@@ -29,6 +29,7 @@ final class NotificationRouter {
     }
 
     static func clearDelivered(host: UUID, address: String) {
+        guard !debugFlag("bergr.demo") else { return }
         Task { @MainActor in
             let center = UNUserNotificationCenter.current()
             let ids = await center.deliveredNotifications().filter {
@@ -52,6 +53,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse
     ) async {
+        guard !debugFlag("bergr.demo") else { return }
         let info = response.notification.request.content.userInfo
         // "Remind me in 1 h": re-post the same alert locally; nothing else to do.
         if response.actionIdentifier == AnswerCategory.snoozeAction {
@@ -94,6 +96,7 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
+        if debugFlag("bergr.demo"), notification.request.identifier != "bergr.demo.sample" { return [] }
         let target = Self.target(notification.request.content.userInfo)
         let onScreen = await MainActor.run {
             guard let target, let focused = NotificationRouter.shared.focused else { return false }

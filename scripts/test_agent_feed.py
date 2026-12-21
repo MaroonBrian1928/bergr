@@ -27,6 +27,11 @@ def write_jsonl(path, rows):
             f.write(json.dumps(r) + "\n")
 
 
+PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 8
+GIF = b"GIF89a" + b"\0" * 10
+JPEG = b"\xff\xd8\xff\xe0" + b"\0" * 12
+
+
 def b64(n):
     return base64.b64encode(b"x" * n).decode()
 
@@ -128,13 +133,34 @@ class ClaudeParse(Base):
 
     def test_send_user_file_images(self):
         a, b, c = (os.path.join(self.home, n) for n in ("a.png", "b.txt", "c.GIF"))
-        for p in (a, b, c):
-            open(p, "wb").write(b"x" * 10)
+        for p, head in ((a, PNG), (b, b"x"), (c, GIF)):
+            open(p, "wb").write(head + b"x" * 10)
         evs = self.send_files([a, b, c, os.path.join(self.home, "missing.png"), a])
         self.assertEqual([(e["id"], e["mime"]) for e in evs], [("u1.0.file1", "image/png"), ("u1.0.file2", "image/gif")])
 
+    def test_linked_images_confined_and_checked(self):
+        ns = load("claude", self.home, cwd=self.home)
+        work = os.path.join(self.home, "w")
+        os.makedirs(work)
+        good = os.path.join(work, "ok.png")
+        open(good, "wb").write(PNG)
+        fake = os.path.join(work, "fake.png")
+        open(fake, "wb").write(b"secret text")
+        roots = [os.path.realpath(work)]
+        self.assertTrue(ns["image_allowed"](good, roots))
+        self.assertFalse(ns["image_allowed"]("/etc/passwd.png", roots))
+        self.assertFalse(ns["image_allowed"](os.path.join(work, "..", "x.png"), roots))
+        link = os.path.join(work, "link.png")
+        os.symlink("/etc/hosts", link)
+        self.assertFalse(ns["image_allowed"](link, roots))
+        self.assertFalse(ns["image_allowed"]("/etc/hosts"))
+        evs = list(ns["path_images"]("m", [good, fake, link, "/etc/hosts"]))
+        self.assertEqual([(e["id"], e["mime"]) for e in evs], [("m.file1", "image/png")])
+        self.assertIsNone(ns["image_magic"](b"secret text"))
+        self.assertEqual(ns["image_magic"](b"RIFF\0\0\0\0WEBPVP8 "), "image/webp")
+
     def test_send_user_file_relative_to_cwd(self):
-        open(os.path.join(self.home, "r.jpg"), "wb").write(b"x")
+        open(os.path.join(self.home, "r.jpg"), "wb").write(JPEG)
         self.assertEqual(len(self.send_files(["r.jpg"], cwd=self.home)), 1)
         self.assertEqual(self.send_files(["r.jpg"]), [])
 
@@ -561,10 +587,24 @@ class ToolOutput(Base):
             {"type": "tool_result", "tool_use_id": "t", "content": [{"type": "text", "text": "ok"}]}]}}))
         self.assertEqual(evs, [{"t": "toolout", "id": "t", "text": "ok"}])
 
-    def test_empty_result_skipped(self):
+    def test_empty_result_completes_call(self):
         ns = load("claude", self.home)
         self.assertEqual(list(ns["Claude"]().parse({"type": "user", "uuid": "u", "message": {"content": [
-            {"type": "tool_result", "tool_use_id": "t", "content": "  \n"}]}})), [])
+            {"type": "tool_result", "tool_use_id": "t", "content": "  \n"}]}})), [{"t": "toolout", "id": "t", "text": ""}])
+
+    def test_compaction_replays_finished_bash_after_notification(self):
+        ns = load("claude", self.home)
+        c = ns["Claude"]()
+        note = "<task-notification><task-id>b1</task-id><status>completed</status></task-notification>"
+        list(c.parse({"type": "user", "message": {"content": note}}))
+        list(c.parse({"type": "system", "subtype": "compact_boundary"}))
+        list(c.parse({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "t", "name": "Bash", "input": {"command": "build"}}]}}))
+        events = list(c.parse({"type": "user", "toolUseResult": {"backgroundTaskId": "b1"},
+                               "message": {"content": [{"type": "tool_result", "tool_use_id": "t", "content": ""}]}}))
+        self.assertEqual((events[0]["state"], events[0]["parent"], events[0]["name"]), ("done", "t", "build"))
+        self.assertNotIn("b1", ns["BG"])
+        self.assertIn({"t": "toolout", "id": "t", "text": ""}, events)
 
     def test_char_limit(self):
         ns = load("claude", self.home)
@@ -710,6 +750,14 @@ class HintLookup(Base):
         self.assertIn({"t": "ping"}, events)
         write_jsonl(new, [{"type": "user", "message": {"content": "hello"}}])
         self.assertEqual(source.locate(), new)
+
+    def test_claude_new_session_before_first_prompt(self):
+        meta = os.path.join(self.home, ".claude", "sessions", "4242.json")
+        write_jsonl(meta, [{"sessionId": "fresh-1", "cwd": "/home/me.x"}])
+        ns = load("claude", self.home, pid="4242", cwd="/home/me.x")
+        ns["descendants"] = lambda pid: [pid]
+        want = os.path.join(self.home, ".claude", "projects", "-home-me-x", "fresh-1.jsonl")
+        self.assertEqual(ns["Claude"]().locate(), want)
 
     def test_claude_no_hint_stale_file_not_found(self):
         self.old(os.path.join(self.home, ".claude", "projects", "-work", "abc-123.jsonl"))
@@ -1001,6 +1049,29 @@ class Stage2(Stage2Support):
         h2 = self.helper(["claude", "0", "/work", "sess-1"])
         self.assertEqual(h2.get()["t"], "reset")  # no need-source
         h2.until("ping")
+
+    def test_cache_dir_is_private(self):
+        self.conversation()
+        h = self.helper(["claude", "0", "/work", "sess-1"])
+        h.get()
+        h.answer_source()
+        h.until("ping")
+        self.assertEqual(os.stat(os.path.dirname(self.cache())).st_mode & 0o777, 0o700)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(self.cache()))), [f"agent-feed-{SHA}.py"])
+
+    def test_symlinked_cache_dir_is_not_used(self):
+        self.conversation()
+        elsewhere = os.path.join(self.home, "elsewhere")
+        os.makedirs(elsewhere)
+        os.makedirs(os.path.join(self.home, ".cache"))
+        os.symlink(elsewhere, os.path.join(self.home, ".cache", "bergr"))
+        with open(os.path.join(elsewhere, f"agent-feed-{SHA}.py"), "w", encoding="utf-8") as f:
+            f.write(SOURCE)
+        h = self.helper(["claude", "0", "/work", "sess-1"])
+        self.assertEqual(h.get(), {"t": "need-source"})  # the planted copy isn't trusted
+        h.answer_source()
+        h.until("ping")  # still runs, from memory
+        self.assertEqual(os.listdir(elsewhere), [f"agent-feed-{SHA}.py"])
 
     def test_bad_cache_content_is_a_miss(self):
         self.conversation()

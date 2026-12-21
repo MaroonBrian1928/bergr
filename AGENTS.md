@@ -86,6 +86,12 @@ App tests: `xcodebuild … -only-testing:bergrTests test` (unit) or `-only-testi
   The key needs the Admin role: exporting uses Apple's cloud-managed distribution certificate.
 - **`just archive`** puts `/usr/bin` first on `PATH`: Xcode's openrsync fails ("Copy failed") when a
   newer `rsync` from pixi or Homebrew comes first.
+- **Push relay** (`relay/`, Cloudflare Worker): protocol v3, spec `docs/push-v3.md`; `relay/src/index.js`
+  is the source of truth for what it stores (keep `appstore/privacy-policy.md` and `app-privacy.md` in
+  step). Deploy with `npx wrangler deploy` in `relay/`; needs secret `IP_HASH_KEY` and var
+  `ALLOWED_BUNDLE_IDS` (else registration answers 503). A protocol change breaks older builds.
+- **Debug-only launch arguments**: read `-bergr.*` screenshot/test switches through `debugFlag(_:)`
+  (off in Release).
 - **Demo content** stays generic (no real product names, people or companies) and keeps lines under
   about 44 columns.
 - **Workarounds for herdr-core bugs** say so in a comment (what the core does, the version it was

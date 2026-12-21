@@ -33,6 +33,12 @@ struct Host: Identifiable, Codable, Hashable {
         #endif
     }
 
+    var historyID: String { (isDemo ? "demo:" : "host:") + id.uuidString }
+    func rowID(_ address: String) -> String {
+        let scope = demoMachine.map { "demo-" + $0.rawValue } ?? id.uuidString
+        return "\(scope)/\(address)"
+    }
+
     var isDemo: Bool { demo == true }
     /// Which of the demo's machines this is.
     var demoMachine: DemoMachine? { isDemo ? DemoMachine(target: target.host) ?? .studio : nil }
@@ -40,7 +46,7 @@ struct Host: Identifiable, Codable, Hashable {
         #if os(macOS)
         !isDemo && (local == true || LocalMachine.matches(target.host))
         #else
-        local == true
+        !isDemo && local == true
         #endif
     }
 
@@ -59,15 +65,26 @@ struct Host: Identifiable, Codable, Hashable {
     }
 }
 
-/// Saved hosts, persisted in UserDefaults. They hold no secrets.
+/// Real hosts share defaults across builds. Simulated hosts live only in this store.
 @Observable
 final class HostStore {
     private(set) var hosts: [Host] = []
     private let defaults: UserDefaults
     private let key = "bergr.hosts"
 
-    init(defaults: UserDefaults = SharedSettings.defaults) {
+    let isolated: Bool
+    private let revoke: @MainActor (UUID) -> Void
+
+    init(defaults supplied: UserDefaults? = nil, isolated: Bool = debugFlag("bergr.demo"),
+         revoke: @escaping @MainActor (UUID) -> Void = { PushRegistration.shared.machineRemoved($0) }) {
+        self.isolated = isolated
+        self.revoke = revoke
+        let defaults = supplied ?? (isolated ? .standard : SharedSettings.defaults)
         self.defaults = defaults
+        if isolated {
+            hosts = DemoMachine.allCases.map(Host.makeDemo)
+            return
+        }
         if let data = defaults.data(forKey: key),
            let saved = try? JSONDecoder().decode([Host].self, from: data) {
             hosts = saved
@@ -78,7 +95,7 @@ final class HostStore {
             MainActor.assumeIsolated { self?.reload() }
         }
         #endif
-        // No demo machine in this build: drop one saved earlier.
+        // Migrate machines persisted by earlier versions.
         if hosts.contains(where: \.isDemo) {
             hosts.removeAll(where: \.isDemo)
             persist()
@@ -86,12 +103,19 @@ final class HostStore {
     }
 
     func save(_ host: Host) {
+        guard !isolated || host.isDemo else { return }
+        guard !hosts.contains(where: { $0.id == host.id && $0.isDemo != host.isDemo }) else { return }
         if let index = hosts.firstIndex(where: { $0.id == host.id }) {
             hosts[index] = host
         } else {
             hosts.append(host)
         }
-        persist()
+        if !host.isDemo { persist() }
+    }
+
+    func resetDemo() {
+        delete(at: IndexSet(hosts.indices.filter { hosts[$0].isDemo }))
+        addDemo()
     }
 
     var hasDemo: Bool { hosts.contains(where: \.isDemo) }
@@ -103,6 +127,7 @@ final class HostStore {
     func addLocal() -> Host {
         if let existing = hosts.first(where: \.isLocal) { return existing }
         let local = Host.makeLocal()
+        guard !isolated else { return local }
         hosts.insert(local, at: 0)
         persist()
         return local
@@ -139,10 +164,11 @@ final class HostStore {
         func same(_ a: SSHTarget, _ b: SSHTarget) -> Bool {
             a.host.lowercased() == b.host.lowercased() && a.port == b.port && a.username == b.username
         }
+        guard !isolated else { return 0 }
         var added = 0
         for item in paired {
             let target = SSHTarget(host: item.host, port: item.port, username: item.user)
-            guard !hosts.contains(where: { !$0.isLocal && same($0.target, target) }) else { continue }
+            guard !hosts.contains(where: { !$0.isLocal && !$0.isDemo && same($0.target, target) }) else { continue }
             hosts.append(Host(name: item.name.isEmpty ? item.host : item.name, target: target, keyID: keyID))
             added += 1
         }
@@ -151,20 +177,28 @@ final class HostStore {
     }
 
     func delete(at offsets: IndexSet) {
+        let removed = offsets.map { hosts[$0] }
+        guard !removed.isEmpty else { return }
         hosts.remove(atOffsets: offsets)
+        for host in removed where host.isDemo { UsageHistory.shared.removeDemo(host.historyID) }
+        let real = removed.filter { !$0.isDemo }
+        guard !real.isEmpty else { return }
         persist()
+        for host in real { revoke(host.id) }
     }
 
     private func persist() {
-        defaults.set(try? JSONEncoder().encode(hosts), forKey: key)
+        guard !isolated else { return }
+        defaults.set(try? JSONEncoder().encode(hosts.filter { !$0.isDemo }), forKey: key)
     }
 
     /// Reads the saved machines again: the other build on this phone (dev or TestFlight) shares
     /// them, and may have changed them while this one was in the background.
     func reload() {
-        guard let data = defaults.data(forKey: key),
+        guard !isolated, let data = defaults.data(forKey: key),
               let saved = try? JSONDecoder().decode([Host].self, from: data) else { return }
-        if saved != hosts { hosts = saved }
+        let real = saved.filter { !$0.isDemo }
+        if real != hosts.filter({ !$0.isDemo }) { hosts = real + hosts.filter(\.isDemo) }
     }
 }
 

@@ -67,7 +67,7 @@ final class UsageHistory {
     static let interval: TimeInterval = 5 * 60
     static let retention: TimeInterval = 30 * 24 * 60 * 60
 
-    static let shared = UsageHistory(url: UsageHistory.defaultURL)
+    static let shared = UsageHistory(url: debugFlag("bergr.demo") ? nil : UsageHistory.defaultURL)
     nonisolated static var defaultURL: URL? {
         try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
             .appendingPathComponent("usage-history.json")
@@ -97,10 +97,10 @@ final class UsageHistory {
     func record(_ readings: [UsageReading], now: Date = .now) -> Bool {
         var added = false
         for reading in readings {
-            guard reading.running, let usage = reading.usage else { continue }
+            guard !reading.simulated, reading.running, let usage = reading.usage else { continue }
             for (kind, window) in [("session", usage.session), ("weekly", usage.weekly)] {
                 guard let window, window.percent.isFinite, (0...100).contains(window.percent) else { continue }
-                let key = Self.key(machine: reading.machine, agent: reading.agent.rawValue, kind: kind)
+                let key = Self.key(machine: reading.historyID, agent: reading.agent.rawValue, kind: kind)
                 if let last = lastTime[key], now.timeIntervalSince(last) < Self.interval { continue }
                 entries.append(Entry(key: key, time: now, percent: window.percent, resetsAt: window.resetsAt))
                 lastTime[key] = now
@@ -123,6 +123,10 @@ final class UsageHistory {
         let keys = Set(seeded.map(\.key))
         demoEntries.removeAll { keys.contains($0.key) }
         demoEntries += seeded
+    }
+
+    func removeDemo(_ hostKey: String) {
+        demoEntries.removeAll { $0.key.hasPrefix(hostKey + "|") }
     }
 
     /// How far back the readings go, across every window (demo ones too).
@@ -155,11 +159,11 @@ extension UsageSnapshot {
     @MainActor
     static func make(readings: [UsageReading], history: UsageHistory, now: Date = .now) -> UsageSnapshot {
         var windows: [Window] = []
-        for account in UsageAccounts.group(readings) {
+        for account in UsageAccounts.group(readings.filter { !$0.simulated }) {
             guard let reading = account.readings.first else { continue }
             for (kind, window) in [("session", account.session), ("weekly", account.weekly)] {
                 guard let window else { continue }
-                let key = UsageHistory.key(machine: reading.machine, agent: reading.agent.rawValue, kind: kind)
+                let key = UsageHistory.key(machine: reading.historyID, agent: reading.agent.rawValue, kind: kind)
                 var detail = ""
                 switch history.forecast(key: key, window: window, now: now) {
                 case .hitsLimit(let date): detail = "Limit at \(UsageForecast.clock(date, now: now))"

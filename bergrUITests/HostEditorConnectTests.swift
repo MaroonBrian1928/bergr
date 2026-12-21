@@ -8,14 +8,14 @@ final class HostEditorConnectTests: XCTestCase {
     func testConnectionFailureReads() throws {
         let folder = ProcessInfo.processInfo.environment["BERGR_SHOTS"]
         let app = XCUIApplication()
-        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-bergr.demo", "YES", "-appearance", "dark"]
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-appearance", "dark"]
         app.launch()
-        XCTAssertTrue(app.staticTexts["Running tests"].firstMatch.waitForExistence(timeout: 15))
-        app.buttons["Machines"].tap()
-        let title = app.navigationBars.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Demo machine'")).firstMatch
-        XCTAssertTrue(title.waitForExistence(timeout: 5))
-        title.tap()
-        app.buttons["Add Machine…"].tap()
+        let settings = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        settings.tap()
+        let add = app.buttons["Add Machine"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        add.tap()
         let field = app.textFields["address-field"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()

@@ -8,32 +8,54 @@ struct RootView: View {
     @Environment(KeyLibrary.self) private var keys
     @Environment(\.scenePhase) private var scenePhase
     @State private var wasInBackground = false
-    @State private var sessions = SessionStore()
+    @State private var sessions: SessionStore
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     /// The machine shown in the sidebar, remembered across launches.
     @AppStorage("selectedHost") private var storedHost = ""
-    /// The open conversation. Remembered (with `restoreKey`) so coming back after iOS ended the app
-    /// in the background reopens it instead of the agents list.
-    @State private var selectedTerminal: String? = RootView.restoredTerminal
-    private static let restoreKey = "openTerminal"
-    private static var restoredTerminal: String? {
-        // Not for a demo launch (screenshots, UI tests): each starts at the agents list.
-        guard !UserDefaults.standard.bool(forKey: "bergr.demo") else { return nil }
-        return UserDefaults.standard.string(forKey: restoreKey).flatMap { $0.isEmpty ? nil : $0 }
+    @State private var transientHost: UUID?
+    @State private var selection: Pane?
+    private var visiblePane: Pane? {
+        if horizontalSizeClass == .compact && compactColumn == .sidebar { return nil }
+        return selection?.host == selectedHost.wrappedValue ? selection : nil
+    }
+
+    private var selectedTerminal: Binding<String?> {
+        let host = selectedHost.wrappedValue
+        return Binding(get: { selection?.host == host ? selection?.address : nil }, set: { address in
+            guard host == selectedHost.wrappedValue else { return }
+            guard let host, let address else {
+                selection = nil
+                return
+            }
+            open(host: host, address: address)
+        })
     }
     @State private var columns = NavigationSplitViewVisibility.all
-    /// On a phone (one column at a time): which column shows. Opening an agent moves to its chat.
-    @State private var compactColumn: NavigationSplitViewColumn = RootView.restoredTerminal == nil ? .sidebar : .detail
+    @State private var compactColumn: NavigationSplitViewColumn
+    private static let restoreKey = "openPane"
+
+    init(store: HostStore) {
+        _sessions = State(initialValue: SessionStore(isolated: store.isolated))
+        let pane = Self.restoredPane(store: store)
+        _transientHost = State(initialValue: pane?.host)
+        _selection = State(initialValue: pane)
+        _compactColumn = State(initialValue: pane == nil ? .sidebar : .detail)
+    }
+
+    static func restoredPane(store: HostStore, defaults: UserDefaults = .standard) -> Pane? {
+        guard !store.isolated, let data = defaults.data(forKey: restoreKey),
+              let pane = try? JSONDecoder().decode(Pane.self, from: data), !pane.address.isEmpty,
+              store.hosts.contains(where: { $0.id == pane.host && !$0.isDemo }) else { return nil }
+        return pane
+    }
+
     @State private var showingSettings = false
     @State private var showingNewSession = false
     /// Set by an intent ("Start session") for the New Session sheet it opens.
     @State private var newSessionPrefill: NewSessionPrefill?
     /// A second conversation shown beside the open one (iPad, the unfolded Duo).
     @State private var beside: Pane?
-    /// A conversation opened on another machine: switching machines clears the selection, so it's
-    /// selected once that has happened (else a new session's chat opened blank).
-    @State private var pendingTerminal: String?
-    struct Pane: Hashable { let host: Host.ID; let address: String }
+    struct Pane: Hashable, Codable { let host: Host.ID; let address: String }
     @State private var notifier: AgentNotifier?
     private let router = NotificationRouter.shared
 
@@ -41,10 +63,16 @@ struct RootView: View {
         Binding(
             get: {
                 let ids = hosts.hosts.map(\.id)
+                if let transientHost, ids.contains(transientHost) { return transientHost }
                 if let stored = UUID(uuidString: storedHost), ids.contains(stored) { return stored }
                 return ids.first
             },
-            set: { storedHost = $0?.uuidString ?? "" })
+            set: { id in
+                transientHost = id
+                if !hosts.isolated, hosts.hosts.contains(where: { $0.id == id && !$0.isDemo }) {
+                    storedHost = id?.uuidString ?? ""
+                }
+            })
     }
 
     var body: some View {
@@ -107,37 +135,96 @@ struct RootView: View {
                 }
     }
 
-    private var main: some View {
-        NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compactColumn) {
-            // Every agent on every machine first; one machine's terminals, machines and settings
-            // are one tap away.
-            AgentsView(sessions: sessions,
-                       openBeside: horizontalSizeClass == .regular ? { host, address in openBeside(host: host, address: address) } : nil)
-            { host, address in open(host: host, address: address) }
-            // The title sits on the same row as the buttons.
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
+    private var phoneStack: Bool { DeviceName.isPhone && horizontalSizeClass == .compact }
+    private enum PhoneRoute: Hashable {
+        case machines
+        case terminal(Pane)
+    }
+    @State private var showingMachines = false
+
+    // Machines is already a push. Keep it below the terminal so Back restores the
+    // same list, including its mode and scroll position. Agents open directly.
+    private var phonePath: Binding<[PhoneRoute]> {
+        Binding(get: {
+            var path: [PhoneRoute] = showingMachines ? [.machines] : []
+            if let pane = visiblePane { path.append(.terminal(pane)) }
+            return path
+        }, set: { path in
+            showingMachines = path.first == .machines
+            if case .terminal(let pane) = path.last {
+                selection = pane
+                compactColumn = .detail
+            } else {
+                selection = nil
+                compactColumn = .sidebar
+            }
+        })
+    }
+
+    private var machines: some View {
+        SidebarView(sessions: sessions, selectedHost: selectedHost, selectedTerminal: selectedTerminal)
+    }
+
+    private var agents: some View {
+        // Every agent on every machine first; one machine's terminals, machines and settings
+        // are one tap away.
+        AgentsView(sessions: sessions,
+                   openBeside: horizontalSizeClass == .regular ? { host, address in openBeside(host: host, address: address) } : nil)
+        { host, address in open(host: host, address: address) }
+        // The title sits on the same row as the buttons.
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if phoneStack {
+                    NavigationLink(value: PhoneRoute.machines) {
+                        Label("Machines", systemImage: "server.rack")
+                    }
+                } else {
                     NavigationLink {
-                        SidebarView(sessions: sessions, selectedHost: selectedHost, selectedTerminal: $selectedTerminal)
+                        machines
                     } label: {
                         Label("Machines", systemImage: "server.rack")
                     }
-                    Button("Settings", systemImage: "gearshape") { showingSettings = true }
-                    Button("New Session", systemImage: "plus") { showingNewSession = true }
+                }
+                Button("Settings", systemImage: "gearshape") { showingSettings = true }
+                Button("New Session", systemImage: "plus") { showingNewSession = true }
+            }
+        }
+        .sheet(isPresented: $showingNewSession) {
+            NewSessionView(sessions: sessions, prefill: newSessionPrefill) { host, address in open(host: host, address: address) }
+        }
+        .sheet(isPresented: $showingSettings) {
+            SettingsSheet(addDemo: { showingSettings = false; selectedHost.wrappedValue = hosts.addDemo().id }, sessions: sessions) { showingSettings = false }
+        }
+    }
+
+    @ViewBuilder
+    private var navigation: some View {
+        if phoneStack {
+            NavigationStack(path: phonePath) {
+                agents.navigationDestination(for: PhoneRoute.self) { route in
+                    switch route {
+                    case .machines:
+                        machines
+                    case .terminal(let pane):
+                        if let host = hosts.hosts.first(where: { $0.id == pane.host }) {
+                            detailPanes(host: host, address: pane.address)
+                        }
+                    }
                 }
             }
-            .sheet(isPresented: $showingNewSession) {
-                NewSessionView(sessions: sessions, prefill: newSessionPrefill) { host, address in open(host: host, address: address) }
-            }
-            .sheet(isPresented: $showingSettings) {
-                SettingsSheet(addDemo: {}, sessions: sessions) { showingSettings = false }
-            }
-            .modifier(PadSidebarWidth())
+        } else {
+            splitView
+        }
+    }
+
+    private var splitView: some View {
+        NavigationSplitView(columnVisibility: $columns, preferredCompactColumn: $compactColumn) {
+            agents.modifier(PadSidebarWidth())
         } detail: {
-            if let host = hosts.hosts.first(where: { $0.id == selectedHost.wrappedValue }),
-               let address = selectedTerminal {
-                detailPanes(host: host, address: address)
+            if let selection, selection.host == selectedHost.wrappedValue,
+               let host = hosts.hosts.first(where: { $0.id == selection.host }) {
+                detailPanes(host: host, address: selection.address)
             } else if horizontalSizeClass == .regular {
                 ContentUnavailableView(
                     "No terminal selected", systemImage: "terminal",
@@ -149,12 +236,16 @@ struct RootView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
+    }
+
+    private var main: some View {
+        navigation
         #if DEBUG
         // `-bergr.testMachine user@host[:port]` (simulator testing against a real machine): a
         // key of its own ("Simulator", a software key there) and that machine, ready to connect.
         // Its public line goes to Documents/simulator-key.pub, for the machine's authorized_keys.
         .task {
-            guard let spec = UserDefaults.standard.string(forKey: "bergr.testMachine"),
+            guard !hosts.isolated, let spec = UserDefaults.standard.string(forKey: "bergr.testMachine"),
                   let at = spec.firstIndex(of: "@") else { return }
             let user = String(spec[..<at])
             let rest = spec[spec.index(after: at)...]
@@ -172,12 +263,13 @@ struct RootView: View {
                 hosts.save(Host(name: address, target: SSHTarget(host: address, port: port, username: user), keyID: key.id))
             }
         }
-        // `-bergr.demo YES` (videos, UI tests on a device with real machines): open the demo machine.
         .task {
-            if UserDefaults.standard.bool(forKey: "bergr.demo") { storedHost = hosts.addDemo().id.uuidString }
+            guard sessions.canRecordDemo(hosts: hosts) else { return }
+            ScreenRecording.startIfRequested()
         }
         #endif
         .task {
+            guard !hosts.isolated else { return }
             if notifier == nil {
                 Delivery.migrate()
                 PushOwner.claimIfRelease(notificationsOn: Delivery.notifications)
@@ -203,14 +295,13 @@ struct RootView: View {
         .modifier(PushPrompts(inSettings: false))
         .modifier(SetupAfterFirstConnect(sessions: sessions))
         // The chat on screen doesn't alert about itself.
-        .onChange(of: selectedTerminal, initial: true) { _, address in
-            notifier?.focusedAddress = selectedHost.wrappedValue.flatMap { host in address.map { (host, $0) } }
-            UserDefaults.standard.set(address ?? "", forKey: Self.restoreKey)
-        }
-        // Back at the list on a phone: nothing to reopen next launch.
-        .onChange(of: compactColumn) { _, column in
-            if horizontalSizeClass == .compact, column == .sidebar {
-                UserDefaults.standard.set("", forKey: Self.restoreKey)
+        .onChange(of: visiblePane, initial: true) { _, pane in
+            guard !hosts.isolated else { return }
+            notifier?.focusedAddress = pane.map { ($0.host, $0.address) }
+            if let pane, hosts.hosts.contains(where: { $0.id == pane.host && !$0.isDemo }) {
+                UserDefaults.standard.set(try? JSONEncoder().encode(pane), forKey: Self.restoreKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: Self.restoreKey)
             }
         }
         // A tapped alert opens its terminal.
@@ -220,11 +311,8 @@ struct RootView: View {
             router.pending = nil
             open(host: target.host, address: target.address)
         }
-        .onChange(of: selectedHost.wrappedValue) {
-            selectedTerminal = pendingTerminal
-            pendingTerminal = nil
-            // The same address on another machine leaves selectedTerminal unchanged: refocus here.
-            notifier?.focusedAddress = selectedHost.wrappedValue.flatMap { host in selectedTerminal.map { (host, $0) } }
+        .onChange(of: selectedHost.wrappedValue) { _, host in
+            if selection?.host != host { selection = nil }
         }
         // Siri, Shortcuts or a control launched the app: the queued request is routed here.
         .task { handleIntents() }
@@ -235,9 +323,9 @@ struct RootView: View {
         }
         // The update banners only appear once the newest herdr-core is known: look it up here,
         // not from the (hidden) banner, which SwiftUI never runs a task for.
-        .task { await CoreUpdates.shared.refresh() }
+        .task { if !hosts.isolated { await CoreUpdates.shared.refresh() } }
         .onChange(of: scenePhase) { _, phase in
-            guard phase == .active else { return }
+            guard !hosts.isolated, phase == .active else { return }
             Task { await CoreUpdates.shared.refresh() }
             // The other Bergr on this phone may have taken notifications meanwhile.
             Delivery.apply()
@@ -255,6 +343,7 @@ struct RootView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
+            guard !hosts.isolated else { return }
             AuthTrail.note("scene \(phase)")
             switch phase {
             case .background:
@@ -285,8 +374,6 @@ struct RootView: View {
 }
 
 extension RootView {
-    /// Shows a terminal's chat on any machine. Switching machines clears the selected terminal
-    /// (onChange below), so the terminal is set on the next turn, after that has run.
     /// ⌘1…⌘9 open the agents in the order the Agents list shows them.
     private var agentShortcuts: some View {
         let agents: [(Host.ID, String)] = hosts.hosts.flatMap { host in
@@ -303,9 +390,9 @@ extension RootView {
 
     /// Opens a second conversation next to the open one; with none open yet, it just opens.
     func openBeside(host: Host.ID, address: String) {
-        guard selectedTerminal != nil else { return open(host: host, address: address) }
+        guard let selection else { return open(host: host, address: address) }
         let pane = Pane(host: host, address: address)
-        if pane == Pane(host: selectedHost.wrappedValue ?? host, address: selectedTerminal ?? "") { return }
+        if pane == selection { return }
         withAnimation(.smooth(duration: 0.3)) { beside = pane }
     }
 
@@ -314,6 +401,7 @@ extension RootView {
     /// or opens New Session prefilled. "Send to agent" normally sends through `AgentIntentHandlers`
     /// and only lands here when the app couldn't take it.
     private func handleIntents() {
+        guard !hosts.isolated else { return }
         for item in IntentQueue.take() {
             switch item {
             case .message(let host, let address, let text):
@@ -335,12 +423,13 @@ extension RootView {
     }
 
     func open(host: Host.ID, address: String) {
+        guard hosts.hosts.contains(where: { $0.id == host }) else { return }
         // Opening the conversation that's beside swaps it into the main pane.
         if beside == Pane(host: host, address: address) { beside = nil }
-        if selectedHost.wrappedValue != host { pendingTerminal = address }
-        storedHost = host.uuidString
+        selectedHost.wrappedValue = host
         Task { @MainActor in
-            selectedTerminal = address
+            guard selectedHost.wrappedValue == host else { return }
+            selection = Pane(host: host, address: address)
             compactColumn = .detail
         }
     }

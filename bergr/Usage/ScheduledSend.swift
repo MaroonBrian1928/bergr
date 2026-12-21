@@ -33,6 +33,12 @@ nonisolated enum ScheduledSend {
     /// 5-hour limit · resets 11pm (America/Chicago)" or "… resets 3:30pm", or Codex's "… try again
     /// at 3:05 PM": the next such time after `now`, in the named time zone if there is one.
     static func resetFromMessage(_ text: String, now: Date = .now) -> Date? {
+        // Only the agent's own one-line notice ("You've hit your 5-hour limit · resets 11pm"), not
+        // a reply or tool output that quotes one (say, another agent's limit error).
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count <= 300, !trimmed.contains("\n"),
+              trimmed.contains(/^(?i)(?:you['’]ve (?:hit|reached) your|claude (?:ai )?usage limit)/)
+        else { return nil }
         let lower = text.lowercased()
         guard lower.contains("limit") || lower.contains("usage") else { return nil }
         guard let m = text.firstMatch(of: /(?i)(?:resets?|try again)(?:\s+at)?\s+(\d{1,2})(?::(\d{2}))?\s*([ap]\.?m\.?)(?:\s*\(([A-Za-z_]+\/[A-Za-z_]+)\))?/)

@@ -47,7 +47,7 @@ struct ApprovalRuleTests {
         AskPatterns.save(["npm publish"], to: defaults)
         #expect(AskPatterns.load(defaults) == ["npm publish"])
         #expect(DangerousCommand.check("npm publish --tag next", ask: AskPatterns.load(defaults)) == AskPatterns.reason)
-        let data = PushRegistration.payload(token: "ab", secret: "s", enabled: true, name: "phone", key: nil,
+        let data = PushRegistration.payload(installation: "i", credential: "c", machine: "m", key: Data(count: 64),
                                             host: UUID(), rules: [], askPatterns: ["npm publish"])
         let device = try #require((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["device"] as? [String: Any])
         #expect(device["askPatterns"] as? [String] == ["npm publish"])
@@ -144,7 +144,7 @@ struct ApprovalRuleTests {
         let host = UUID()
         let mine = ApprovalRule(machine: host.uuidString, cwd: "/p", agent: "claude-code", command: "npm test", prefix: true)
         let other = ApprovalRule(machine: UUID().uuidString, cwd: "/p", agent: "claude-code", command: "ls", prefix: false)
-        let data = PushRegistration.payload(token: "ab", secret: "s", enabled: true, name: "phone", key: nil,
+        let data = PushRegistration.payload(installation: "i", credential: "c", machine: "m", key: Data(count: 64),
                                             host: host, rules: [mine, other])
         let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         let device = try #require(object["device"] as? [String: Any])
@@ -152,11 +152,11 @@ struct ApprovalRuleTests {
         #expect(rules.count == 1)
         #expect(rules[0]["command"] as? String == "npm test")
         #expect(rules[0]["prefix"] as? Bool == true)
-        #expect(rules[0]["machine"] as? String == host.uuidString)
+        #expect(rules[0]["machine"] as? String == "m")  // the helper's opaque m, not the host UUID
         #expect(rules[0]["cwd"] as? String == "/p")
         #expect(rules[0]["agent"] as? String == "claude-code")
         // Without rules given, the field stays out (older callers).
-        let plain = PushRegistration.payload(token: "ab", secret: "s", enabled: true, name: "phone", key: nil, host: host)
+        let plain = PushRegistration.payload(installation: "i", credential: "c", machine: "m", key: Data(count: 64), host: host)
         let device2 = try #require((try JSONSerialization.jsonObject(with: plain) as? [String: Any])?["device"] as? [String: Any])
         #expect(device2["rules"] == nil)
         #expect(PushRegistration.rulesFingerprint([mine], host: host) != PushRegistration.rulesFingerprint([], host: host))

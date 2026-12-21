@@ -11,6 +11,58 @@ struct DemoChatTests {
         (DemoBeat.cacheAgent, .codex), (DemoBeat.flakyTestAgent, .antigravity),
     ]
 
+    @Test func allPreformattedChatLinesFit() {
+        for (address, agent) in Self.agents {
+            let chat = DemoChat.conversation(address: address, agent: agent)
+            let events = chat.backlog + chat.stages.flatMap { $0.events.map(\.event) }
+            for event in events {
+                let type = event["t"] as? String
+                let content = event[type == "tool" ? "summary" : "text"] as? String ?? ""
+                var fenced = false
+                for line in content.components(separatedBy: "\n") {
+                    if line.hasPrefix("```") { fenced.toggle(); continue }
+                    if fenced || type == "tool" || type == "toolout" {
+                        #expect(line.count <= 44, "\(address): \(line)")
+                    }
+                }
+                #expect(!fenced)
+            }
+        }
+    }
+
+    @Test func newTemplatesOpenFreshChats() async throws {
+        let client = try await HerdrClient.connectDemo()
+        defer { Task { await client.close() } }
+        let templates = try await client.templates()
+        for agent in [ChatAgent.claude, .codex, .antigravity] {
+            #expect(templates.contains { $0.name == agent.rawValue })
+            let terminal = try await client.run(RunRequest(argv: [agent.rawValue]))
+            #expect(ChatAgent.detect(terminal) == agent)
+            #expect(terminal.foreground?.argv == [agent.rawValue])
+            let chat = DemoChat.conversation(address: terminal.address, agent: agent)
+            #expect(chat.backlog.count == 1)
+            #expect((chat.backlog.first?["text"] as? String)?.contains(agent.displayName) == true)
+            #expect(chat.stages.isEmpty)
+        }
+    }
+
+    @Test func overlappingSendsKeepDistinctMessagesAndCancelPendingAnswers() async {
+        let feed = ChatFeed()
+        feed.loadEvents([])
+        feed.demoAddress = DemoBeat.websiteAgent
+        feed.demoUserSaid("First")
+        let first = feed.demoReply
+        feed.demoUserSaid("Show me what changed")
+        #expect(first?.isCancelled == true)
+        await feed.demoReply?.value
+        #expect(Set(feed.items.map(\.id)).count == 3)
+        guard case .assistant(let text, _) = feed.items.last?.kind else { Issue.record("Missing reply"); return }
+        #expect(text.contains("Simulated reply") && text.contains("header") && !text.contains("gamma"))
+        feed.demoUserSaid("Another")
+        feed.cancelDemoReply()
+        #expect(!feed.demoWorking && feed.demoReply == nil)
+    }
+
     private func feed(_ conversation: DemoChat.Conversation) -> ChatFeed {
         let feed = ChatFeed()
         feed.loadDemo(conversation)
@@ -150,7 +202,7 @@ struct DemoChatTests {
         let feed = feed(DemoChat.cache)
         guard case .question(let title, let options) = feed.items.last?.kind else { Issue.record("ends on the question"); return }
         #expect(title == DemoBeat.cacheQuestion)
-        #expect(options == ["In Redis (Recommended)", "On disk"])
+        #expect(options == ["Shared cache (Recommended)", "On disk"])
         #expect(feed.questionInfo[DemoChat.cacheQuestion]?.header == "Image cache")
         #expect(feed.questionInfo[DemoChat.cacheQuestion]?.details.count == 2)
         #expect(feed.questionInfo[DemoChat.cacheQuestion]?.codexAsync == true)
@@ -163,7 +215,7 @@ struct DemoChatTests {
             lastUserMessage: feed.items.lastIndex { if case .user = $0.kind { true } else { false } })
         #expect(open?.title == DemoBeat.cacheQuestion)
         // The reply finds the question on the demo terminal's screen, as on Codex's.
-        #expect(CodexQuestionReply.selected(title: title, lines: ["  On disk · In Redis", "", "  Re: " + DemoBeat.cacheQuestion, "› "]))
+        #expect(CodexQuestionReply.selected(title: title, lines: ["  On disk · Shared cache", "", "  Re: " + DemoBeat.cacheQuestion, "› "]))
     }
 
     @Test func theWorkingAgentRunsThroughItsStagesAndFinishes() {
@@ -172,17 +224,17 @@ struct DemoChatTests {
         #expect(feed.subagents.count == 2)
         #expect(feed.runningSubagents == 2)
         #expect(DemoChat.runningSubagents(address: DemoBeat.upgradeAgent,
-                                          status: status("working", title: "Upgrade Postgres to 18", msg: DemoBeat.upgradeChecks)) == 2)
+                                          status: status("working", title: "Upgrade Database to 18", msg: DemoBeat.upgradeChecks)) == 2)
         #expect(DemoChat.runningSubagents(address: DemoBeat.websiteAgent, status: status("done")) == 0)
         // No empty bubble for a sub-agent: they live beside the conversation.
         #expect(!feed.items.contains { if case .assistant("", _) = $0.kind { true } else { false } })
-        let done = conversation.stage(for: status("done", title: "Upgraded Postgres to 18", msg: DemoBeat.upgradeDone))
+        let done = conversation.stage(for: status("done", title: "Upgraded Database to 18", msg: DemoBeat.upgradeDone))
         #expect(done.map { conversation.chain(before: $0).map(\.beat) }
             == [DemoBeat.upgradeChecks, DemoBeat.upgradeRunning, DemoBeat.upgradeTests])
         for stage in conversation.stages { for timed in stage.events { feed.applyDemo(timed.event) } }
         #expect(feed.runningSubagents == 0)
         guard case .assistant(let text, _) = feed.items.last?.kind else { Issue.record("ends with the reply"); return }
-        #expect(text.contains("Postgres 18.1"))
+        #expect(text.contains("Database 18.1"))
         #expect(feed.items.contains { if case .plan(let steps) = $0.kind { steps.allSatisfy { $0.status == "completed" } } else { false } })
         #expect(feed.items.contains { if case .note = $0.kind { true } else { false } })
     }
@@ -252,7 +304,7 @@ struct DemoChatTests {
     @Test func theDemoMachinesAnswerTheGitCommandsTheAppRuns() throws {
         // Only the worktree's row names its branch.
         let branch = try DemoChat.commandOutput(Worktrees.branchCommand(cwd: DemoBeat.cacheWorktree, windows: false))
-        #expect(Worktrees.parseBranchInfo(branch) == Worktrees.BranchInfo(branch: "codex/cache-images", isLinkedWorktree: true))
+        #expect(Worktrees.parseBranchInfo(branch) == Worktrees.BranchInfo(branch: "feature/cache-images", isLinkedWorktree: true))
         #expect(throws: DemoChat.NoAnswer.self) {
             try DemoChat.commandOutput(Worktrees.branchCommand(cwd: DemoBeat.website, windows: false))
         }

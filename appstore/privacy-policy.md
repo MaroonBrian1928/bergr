@@ -17,37 +17,40 @@ leave it. The machines you add and your settings are stored on your device.
 ## Notifications through the helpers (optional)
 
 When you turn on notifications, a small helper on each of your computers sends updates to your
-device through Bergr's push relay. The relay stores:
+device through Bergr's push relay. For your device, the relay stores only:
 
-- your device's push token from Apple,
-- the app's identifier, and whether it's a development build,
-- when the registration was made, and your choices for the app icon badge and error alerts,
-- for each computer, its latest check-in: the computer's name, how many agents need you, are working
-  and are done, the helper's version, and when it was last heard from. These let Bergr tell you when
-  a computer goes quiet. A computer's check-in is dropped 30 days after it stops sending them.
+- your device's push token from Apple, and the app's identifier (and whether it's a development build),
+- one-way hashes of the credentials your device and each computer's helper use; never the credentials,
+- for each computer, the time of its last check-in, and an encrypted "went quiet" alert that its
+  helper prepared in advance. A check-in is deleted after 24 hours.
 
-Notifications are encrypted on your computer with a key only your device has, and decrypted on your
-device: the relay passes them to Apple's push service without being able to read them. One kind is
-not: when a computer stops checking in while its agents were working, the relay itself writes a
-"went quiet" notification from that computer's check-in (its name and how many agents were working)
-and sends it through Apple's push service.
+What the relay passes on is encrypted on your computer with a key only your device has, and decrypted
+on your device: neither the relay nor Apple can read it; Apple sees only a generic alert. If a computer
+stops checking in while its agents were working, the relay sends that computer's prepared alert, still
+encrypted, with the generic text "A machine went quiet".
 
 When you answer an agent from a notification's buttons, the answer is encrypted on your device for
-that computer, and the relay holds it until the computer picks it up, at most 10 minutes; it's
-deleted once picked up. The relay can't read it.
+that computer. The relay holds it until the computer picks it up, at most 10 minutes, and deletes it
+then. The relay can't read it.
 
-To limit abuse, the relay limits registrations per network address, using a one-way hash of the
-address rather than the address itself; Bergr doesn't store it. Turning notifications off
-deletes the registration and everything stored with it. Removing a computer's helper stops its
-check-ins; that computer's last check-in is dropped after 30 days.
+The relay keeps no logs and no other database. To limit abuse it counts requests per network
+address, using a keyed hash of the address that changes every day, never the address itself.
+A registration that hasn't been used for 90 days is deleted. Turning notifications off deletes the
+registration and everything stored with it right away.
 
 The relay runs on Cloudflare Workers; notifications are delivered by Apple Push Notification service.
 
 ## Pairing a phone from the Mac
 
 When you pair an iPhone from Bergr on a Mac, the phone sends its SSH public key, encrypted so only
-that Mac can read it, through the relay. The relay holds it for at most five minutes, until the Mac
-picks it up. No private key leaves either device.
+that Mac can read it, through the relay. The relay holds it for at most five minutes and only until
+the Mac picks it up. No private key leaves either device.
+
+## On your device
+
+Unsent message drafts and your approval rules are kept in a file protected by the device's data
+protection and excluded from iCloud and device backups. Text Bergr copies stays on this device
+(not shared through Universal Clipboard) and is cleared from the clipboard after 10 minutes.
 
 ## Dictation
 

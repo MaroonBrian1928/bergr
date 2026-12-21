@@ -101,7 +101,7 @@ final class AgentNotifier {
 
     private func observe() {
         let current = withObservationTracking {
-            let all = sessions.ids.compactMap { sessions.existing($0) }
+            let all = sessions.ids.compactMap { sessions.existing($0) }.filter { !$0.host.isDemo }
             return all.map { session in
                 (id: session.host.id, hasSnapshot: session.snapshot != nil,
                  terminals: Self.withoutDirectCopies(session, among: all),

@@ -19,7 +19,8 @@ enum PromptBuilder {
                 if reading.options.isEmpty { continue }
                 let prompt = Prompt(
                     host: machine.host.uuidString, address: terminal.address, title: terminal.displayName,
-                    question: reading.question, options: reading.options)
+                    question: reading.question, options: reading.options,
+                    answerID: RemoteAnswer.latest(machine: machine.host.uuidString, address: terminal.address))
                 let rank = (reading.numbered ? 2 : 0) + (terminal.status?.kind == "permission" ? 1 : 0)
                 if best == nil || rank > best!.rank { best = (prompt, rank) }
             }

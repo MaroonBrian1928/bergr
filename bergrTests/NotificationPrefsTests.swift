@@ -123,7 +123,7 @@ struct NotificationPrefsTests {
         p.quietEnabled = true
         p.setMuted(true, host: host, address: "t1", name: "Claude")
         p.setMuted(true, host: UUID(), address: "other", name: "Elsewhere")
-        let data = PushRegistration.payload(token: "ab", secret: "s", enabled: true, name: "p", key: nil, host: host, prefs: p)
+        let data = PushRegistration.payload(installation: "i", credential: "c", machine: "m", key: Data(count: 64), host: host, prefs: p)
         let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         let device = try #require(object["device"] as? [String: Any])
         let prefs = try #require(device["prefs"] as? [String: Any])
@@ -135,7 +135,7 @@ struct NotificationPrefsTests {
     }
 
     @Test func registrationWithoutPrefsHasNoField() throws {
-        let data = PushRegistration.payload(token: "ab", secret: "s", enabled: true, name: "p", key: nil)
+        let data = PushRegistration.payload(installation: "i", credential: "c", machine: "m", key: Data(count: 64))
         let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         let device = try #require(object["device"] as? [String: Any])
         #expect(device["prefs"] == nil)

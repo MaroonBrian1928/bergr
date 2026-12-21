@@ -23,13 +23,13 @@ struct BergrMacApp: App {
         // This Mac comes as a machine on its own when herdr-core is installed here: once, so
         // removing it sticks.
         let offered = "bergr.mac.localAdded"
-        if !UserDefaults.standard.bool(forKey: offered), !hosts.hasLocal, LocalCore.locate() != nil {
+        if !hosts.isolated, !UserDefaults.standard.bool(forKey: offered), !hosts.hasLocal, LocalCore.locate() != nil {
             _ = hosts.addLocal()
             UserDefaults.standard.set(true, forKey: offered)
         }
         #if DEBUG
         // `-bergr.demo YES`: the demo machine, with its first agent open (see `MacStress`).
-        if UserDefaults.standard.bool(forKey: "bergr.demo") {
+        if debugFlag("bergr.demo") {
             let shell = MacShell()
             shell.selection = AgentRef(host: hosts.addDemo().id, address: "t1")
             _shell = State(initialValue: shell)
@@ -42,6 +42,7 @@ struct BergrMacApp: App {
         // Started at launch, so a notification clicked to open the app is delivered.
         let keys = KeyLibrary()
         _keys = State(initialValue: keys)
+        guard !hosts.isolated else { return }
         MacNotifications.shared.start(sessions: sessions, hosts: hosts, keys: keys)
         Store.shared.start()
     }

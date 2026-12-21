@@ -151,9 +151,17 @@ private actor Screen {
     }
     for machine in DemoMachine.allCases {
         for (address, role) in DemoScript.roles(machine) {
-            guard case .agent = role else { continue }
+            if case .stream(_, let chunks, _) = role {
+                for line in plain(chunks.joined()) { #expect(line.count <= 44, "\(address): \(line)") }
+            }
             for line in plain(role.paint) { #expect(line.count <= 44, "\(address): \(line)") }
         }
+    }
+    let output = DemoScript.migrationOutput + [DemoScript.approved, DemoScript.denied, DemoScript.migrationDone,
+        DemoScript.dropDone, DemoScript.dropKept, DemoScript.cacheReady, DemoScript.cacheAnswered(String(repeating: "a", count: 80)),
+        DemoScript.newAgentPaint(task: String(repeating: "a", count: 80)), DemoScript.agentReply]
+    for chunk in output + ["help", "ls", "pwd", "whoami", "git status", "git log"].map({ DemoScript.shell($0, cwd: DemoScript.shopAPI) }) {
+        for line in plain(chunk) { #expect(line.count <= 44, "\(line)") }
     }
     for prompt in [DemoScript.migrationPrompt, DemoScript.dropPrompt] {
         for line in plain(prompt.paint(selected: 0)) { #expect(line.count <= 44, "\(line)") }
@@ -206,7 +214,7 @@ private actor Screen {
     let programs = DemoMachine.allCases.flatMap { DemoScript.terminals($0) }
         .filter { $0.status != nil }.compactMap { $0.foreground?.name }
     #expect(programs.sorted() == ["agy", "claude", "claude", "codex", "codex"])
-    let brands = ["claude", "codex", "antigravity", "gemini", "gpt"]
+    let brands = ["claude", "codex", "antigravity", "gemini", "gpt", "postgres", "vite", "redis"]
     for machine in DemoMachine.allCases {
         for (address, role) in DemoScript.roles(machine) {
             #expect(!brands.contains { role.paint.lowercased().contains($0) }, "\(address)")

@@ -214,7 +214,7 @@ private actor DemoEngine {
             throw DemoError(code: -32000, message: "a terminal named \(name) already runs", kind: "name_taken")
         }
         // Skip addresses the script already uses (machines start with t11–t13 and others).
-        while terminals.contains(where: { $0.address == "t\(nextTerminal)" }) { nextTerminal += 1 }
+        while [11, 12, 21].contains(nextTerminal) || terminals.contains(where: { $0.address == "t\(nextTerminal)" }) { nextTerminal += 1 }
         let address = "t\(nextTerminal)"
         nextTerminal += 1
         let cwd = params["cwd"] as? String ?? DemoScript.home
@@ -226,9 +226,12 @@ private actor DemoEngine {
         if let argv = params["argv"] as? [String], let first = argv.first {
             // A template or command: show it as a fresh agent that waits for its first turn.
             terminal.argv = argv
-            terminal.status = .init(state: "idle", app: "agent", title: first, msg: argv.dropFirst().joined(separator: " "))
+            let executable = (first as NSString).lastPathComponent.lowercased()
+            let app = ["claude": "claude-code", "agy": "antigravity",
+                       "antigravity": "antigravity", "codex": "codex"][executable] ?? executable
+            terminal.status = .init(state: "idle", app: app, title: first, msg: argv.dropFirst().joined(separator: " "))
             terminal.statusMs = DemoScript.now
-            terminal.foreground = nil
+            terminal.foreground = .init(pid: Int32(40_000 + nextTerminal), name: executable, argv: argv, cwd: cwd)
             roles[address] = .agent(DemoScript.newAgentPaint(task: argv.dropFirst().joined(separator: " ")))
         } else {
             roles[address] = .shell(history: "", cwd: cwd)

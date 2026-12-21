@@ -56,8 +56,10 @@ struct SidebarView: View {
             }
         }
         Section {
-            Button("Add Machine…", systemImage: "plus") {
-                editing = Host.new(key: keys.keys.last?.id)
+            if !hosts.isolated {
+                Button("Add Machine…", systemImage: "plus") {
+                    editing = Host.new(key: keys.keys.last?.id)
+                }
             }
             Button("Manage Machines…", systemImage: "server.rack") { showingMachines = true }
         }

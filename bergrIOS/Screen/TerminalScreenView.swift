@@ -303,7 +303,7 @@ struct TerminalScreenView: View {
             {
                 // Half a line typed in the terminal moves into the chat's draft, so the chat's reply
                 // isn't typed after it.
-                if !chat, let line = model.takeTypedLine() {
+                if !chat, !session.host.isDemo, let line = model.takeTypedLine() {
                     let key = "\(session.host.id.uuidString)|\(address)"
                     let draft = ReplyDrafts.text(for: key)
                     ReplyDrafts.set(draft.isEmpty ? line : draft + " " + line, for: key)
@@ -318,6 +318,10 @@ struct TerminalScreenView: View {
     private func terminalButtons(agent: ChatAgent?, chat: Bool) -> some View {
         chatSwitch(agent: agent, chat: chat)
         if model.phase == .live && !chat {
+            if session.host.isDemo, session.terminal(address)?.name == "dev-server",
+               let url = URL(string: DemoBeat.devServerURL), let local = LocalWebAddress(url: url) {
+                Button("Preview Page", systemImage: "globe") { previewing = PreviewItem(address: local) }
+            }
             // Watching is remembered for the next terminal; typing ends it only here.
             Button(model.watching ? "Take Over" : "Watch Only",
                    systemImage: model.watching ? "eye.fill" : "eye")

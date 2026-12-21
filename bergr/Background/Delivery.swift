@@ -53,6 +53,7 @@ enum Delivery {
 
     /// Registers or removes this phone with the helpers to match the switches.
     static func apply() {
+        guard !debugFlag("bergr.demo") else { return }
         guard helperSupported else { return }
         // Another Bergr on this phone gets them: this one leaves the helpers, so alerts come once.
         let wanted = PushOwner.isMine

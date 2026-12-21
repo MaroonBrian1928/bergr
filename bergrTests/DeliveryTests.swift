@@ -47,10 +47,10 @@ struct DeliveryTests {
     }
 
     @Test func alertsOffIsInThePayload() throws {
-        let data = PushRegistration.payload(token: "ab", secret: "s", enabled: true, alerts: false, name: "p", key: nil)
+        let data = PushRegistration.payload(installation: "i", credential: "c", machine: "m", key: Data(count: 64), alerts: false)
         let device = try #require((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["device"] as? [String: Any])
         #expect(device["alerts"] as? Bool == false)
-        let on = PushRegistration.payload(token: "ab", secret: "s", enabled: true, name: "p", key: nil)
-        #expect(String(decoding: on, as: UTF8.self).contains("alerts") == false)
+        let on = PushRegistration.payload(installation: "i", credential: "c", machine: "m", key: Data(count: 64))
+        #expect(String(decoding: on, as: UTF8.self).contains("\"alerts\":true"))
     }
 }

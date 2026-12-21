@@ -63,10 +63,14 @@ public struct Terminal: Codable, Hashable, Sendable, Identifiable {
 
     public var id: String { address }
 
+    /// Label naming the job a terminal runs (`task=review`), shown as its title.
+    public static let taskLabel = "task"
+
     public var isLive: Bool { state == "live" }
 
     /// The best short name: given name, herdr-app's location label, title, or address.
     public var displayName: String {
+        if let task = labels[Self.taskLabel], !task.isEmpty { return task }
         if let name, !name.isEmpty { return name }
         if let place = labels["where"], !place.isEmpty { return place }
         if let title, !title.isEmpty { return title }

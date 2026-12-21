@@ -211,6 +211,7 @@ struct FileDetailView: View {
     let onAsk: ((String) -> Void)?
     @State private var text: FileLoader.Result?
     @State private var image: FileLoader.ImageResult?
+    @State private var video: FileLoader.VideoResult?
 
     static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic"]
 
@@ -220,6 +221,7 @@ struct FileDetailView: View {
 
     static func icon(for name: String) -> String {
         if isImage(name) { return "photo" }
+        if FileLoader.isVideo(name) { return "film" }
         switch (name as NSString).pathExtension.lowercased() {
         case "md", "txt", "rst": return "doc.text"
         case "json", "yaml", "yml", "toml", "plist", "xml": return "curlybraces"
@@ -230,7 +232,22 @@ struct FileDetailView: View {
 
     var body: some View {
         Group {
-            if Self.isImage(path) {
+            if FileLoader.isVideo(path) {
+                switch video {
+                case nil: ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .video(let url): VideoFileView(url: url)
+                case .tooBig:
+                    ContentUnavailableView("Video too large", systemImage: "film",
+                                           description: Text("Videos up to 100 MB are shown."))
+                case .notFound, .notFoundAt:
+                    ContentUnavailableView("File not found", systemImage: "doc.questionmark", description: Text(path))
+                case .notVideo:
+                    ContentUnavailableView("Not a video", systemImage: "film", description: Text(path))
+                case .failed(let message):
+                    ContentUnavailableView("Couldn't read the file", systemImage: "exclamationmark.triangle",
+                                           description: Text(message))
+                }
+            } else if Self.isImage(path) {
                 switch image {
                 case nil: ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .image(let data):
@@ -284,7 +301,9 @@ struct FileDetailView: View {
                 guard let session else { throw CocoaError(.fileNoSuchFile) }
                 return try await session.commandOutput(command)
             }
-            if Self.isImage(path) {
+            if FileLoader.isVideo(path) {
+                video = await loader.loadVideo(path)
+            } else if Self.isImage(path) {
                 image = await loader.loadImage(path)
             } else {
                 text = await loader.load(FileRef(path: path), cwd: "/")

@@ -336,13 +336,13 @@ enum AnswerParser {
 
     /// The question's lines above the choices: a long question wraps on a narrow terminal
     /// ("Second Wind's app icon (page just opened): which" / "one ships?"), so it runs up to a
-    /// blank line or a rule, at most three lines. `first` is its top line's index.
+    /// blank line or a rule, including all wrapped lines. `first` is its top line's index.
     private static func questionLines(in lines: [String]) -> (first: Int, text: [String])? {
         guard let start = run(in: lines)?.start else { return nil }
         var j = start - 1
         while j >= 0, clean(lines[j]).isEmpty, !isRule(lines[j]) { j -= 1 }
         var out: [String] = []
-        while j >= 0, out.count < 3 {
+        while j >= 0 {
             let text = clean(lines[j])
             if text.isEmpty || isRule(lines[j]) { break }
             out.insert(text, at: 0)
@@ -404,13 +404,13 @@ enum AnswerParser {
     }
 
     /// What is being asked about: the lines just above the question, back to a rule or a blank
-    /// line ("Requesting permission for:" / "ls -la /home/x"), at most four, top first.
+    /// line ("Requesting permission for:" / "ls -la /home/x"), top first.
     static func context(in lines: [String]) -> [String] {
         guard let start = run(in: lines)?.start else { return [] }
         var j = (questionLines(in: lines)?.first ?? start) - 1 // above the question
         while j >= 0, clean(lines[j]).isEmpty { j -= 1 }       // and the gap above it
         var out: [String] = []
-        while j >= 0, out.count < 4 {
+        while j >= 0 {
             let text = clean(lines[j])
             if text.isEmpty || lines[j].contains("──") || lines[j].contains("━━") { break }
             out.insert(text, at: 0)
@@ -448,6 +448,73 @@ extension ScreenFrame {
     }
 }
 
+/// Cursor movement changes how many arrows to send, never what the user approved.
+struct ApprovalFingerprint: Equatable {
+    let terminal: String
+    let question: String
+    let context: [String]
+    let choices: [AnswerChoice]
+
+    init(terminal: String, lines: [String], fallback: String = "") {
+        self.terminal = terminal
+        question = (AnswerParser.question(in: lines) ?? fallback).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        context = AnswerParser.context(in: lines)
+        choices = AnswerParser.choices(in: lines).map {
+            AnswerChoice(number: $0.number, label: $0.label, selected: false, detail: $0.detail)
+        }
+    }
+}
+
+struct ApprovalConfirmation: Equatable {
+    let prompt: ApprovalFingerprint
+    let number: Int
+    var deadline = ContinuousClock.now.advanced(by: .seconds(8))
+
+    func matches(_ current: ApprovalFingerprint, number: Int, now: ContinuousClock.Instant = .now) -> Bool {
+        prompt == current && self.number == number && now < deadline
+    }
+}
+
+struct ApprovalLayout {
+    let heading: String
+    let warning: String?
+    let actions: [AnswerChoice]
+    let command: String
+    let table: String?
+
+    static func affirmative(_ choice: AnswerChoice) -> Bool {
+        let label = choice.label.lowercased()
+        return ["yes", "allow", "approve"].contains { label.hasPrefix($0) }
+    }
+
+    init(question: String, context: [String], choices: [AnswerChoice], danger: String?) {
+        let text = context.joined(separator: "\n")
+        command = text
+        // Only name a single, unambiguous target. Keep the agent's wording for complex SQL.
+        let match = text.firstMatch(of: /(?i)\bdrop\s+table\s+([a-z_][a-z0-9_.]*)["']?;?\s*$/)
+        if danger != nil, let match, !text[..<match.range.lowerBound].contains(where: { ";&|\n".contains($0) }) {
+            // Put the safe action first, retaining the original numbers for terminal input.
+            actions = choices.map({ $0.label.lowercased() }) == ["yes", "no"] ? Array(choices.reversed()) : choices
+            table = String(match.1)
+            heading = "Drop \(match.1)?"
+            warning = "Dangerous: This deletes the table and its contents."
+        } else {
+            actions = choices
+            table = nil
+            heading = question
+            warning = danger.map { "Dangerous: \($0)" }
+        }
+    }
+
+    func label(_ choice: AnswerChoice, confirming: Bool) -> String {
+        let label = choice.label.lowercased()
+        if table != nil && label == "no" { return "Keep table" }
+        if table != nil && label == "yes" { return confirming ? "Confirm drop table" : "Drop table…" }
+        if warning != nil && label == "yes" { return confirming ? "Confirm run command" : "Run command…" }
+        return confirming ? "Tap again to confirm: \(choice.label)" : choice.label
+    }
+}
+
 /// Replaces NeedsYouBar inside the chat. Falls back to NeedsYouBar's Yes/No/Return/Esc buttons
 /// when no numbered choices are on screen.
 struct AnswerCard: View {
@@ -465,8 +532,10 @@ struct AnswerCard: View {
     @State private var refusals = 0
     @State private var changed = false
     @State private var loginError: String?
-    /// The number of a dangerous prompt's Yes that was tapped once and waits for a second tap.
-    @State private var confirming: Int?
+    let approving: Bool
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var generation = 0
+    @State private var confirming: ApprovalConfirmation?
     /// The on-device explanation of the command it belongs to; kept per command, so a stale one
     /// never shows for a different command.
     @State private var explained: (command: String, text: String)?
@@ -474,9 +543,12 @@ struct AnswerCard: View {
 
     /// On a demo machine: the explanation is the demo's fixed sentence, not the model's.
     var demo = false
+    let rowID: String?
 
     init(status: TerminalStatus?, model: TerminalScreenModel, palette: ChatPalette,
-         scope: ApprovalScope? = nil, demo: Bool = false, onAnswer: ((String, String) -> Void)? = nil) {
+         scope: ApprovalScope? = nil, demo: Bool = false, rowID: String? = nil, approving: Bool = false, onAnswer: ((String, String) -> Void)? = nil) {
+        self.approving = approving
+        self.rowID = rowID
         self.demo = demo
         self.status = status
         self.model = model
@@ -638,63 +710,37 @@ struct AnswerCard: View {
     private func card(_ choices: [AnswerChoice], question: String?, context: [String]) -> some View {
         let commandText = ([question ?? ""] + context).joined(separator: "\n")
         let danger = DangerousCommand.check(commandText)
-        return VStack(alignment: .leading, spacing: 8) {
-            if let danger {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("Dangerous: \(danger)", systemImage: "exclamationmark.triangle.fill")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(Color.red)
-                    if let explanation = explanation(for: commandText) {
-                        Text(explanation)
-                            .font(.footnote)
-                            .foregroundStyle(palette.text)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .padding(.horizontal, 4)
-            }
-            // What is being approved, so "Yes" is never a blind answer.
-            if !context.isEmpty {
-                Text(context.joined(separator: "\n"))
-                    .font(.footnote.monospaced())
-                    .foregroundStyle(palette.text)
-                    .lineLimit(6)
-                    .textSelection(.enabled)
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.codeBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            }
-            Text(question ?? status?.title ?? "Waiting for you")
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(palette.text)
-                .lineLimit(5)
-                .padding(.horizontal, 4)
-            ForEach(Array(choices.enumerated()), id: \.offset) { index, choice in
-                let primary = index == 0 && choice.label.lowercased().hasPrefix("yes")
-                let risky = danger != nil && choice.label.lowercased().hasPrefix("yes")
-                let confirm = risky && confirming == choice.number
+        let prompt = fingerprint(model.frame.textLines)
+        let layout = ApprovalLayout(question: question ?? status?.title ?? "Waiting for you",
+                                    context: context, choices: choices, danger: danger)
+        let buttons = VStack(spacing: 8) {
+            ForEach(approving ? layout.actions : choices, id: \.number) { choice in
+                let primary = choice.number == 1 && ApprovalLayout.affirmative(choice)
+                let risky = danger != nil && ApprovalLayout.affirmative(choice)
+                let confirm = risky && confirming?.matches(prompt, number: choice.number) == true
                 Button {
-                    // A dangerous command's Yes takes a second tap.
-                    if risky, confirming != choice.number {
-                        confirming = choice.number
+                    guard scenePhase == .active, fingerprint(model.frame.textLines) == prompt else {
+                        questionChanged()
+                        return
+                    }
+                    if risky && confirming?.matches(prompt, number: choice.number) != true {
+                        confirming = ApprovalConfirmation(prompt: prompt, number: choice.number)
                         tapped += 1
                     } else {
+                        let authorization = risky ? confirming : nil
                         confirming = nil
-                        select(choice)
+                        select(choice, prompt: prompt, authorization: authorization)
                     }
                 } label: {
                     HStack(spacing: 10) {
-                        Text("\(choice.number)")
-                            .font(.footnote.monospacedDigit())
-                            .foregroundStyle(primary ? palette.onAccentFill.opacity(0.75) : palette.secondary)
+                        if !approving || layout.table == nil {
+                        Text("\(choice.number)").font(.footnote.monospacedDigit())
+                    }
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(confirm ? "Tap again to confirm: \(choice.label)" : choice.label)
+                            Text(approving ? layout.label(choice, confirming: confirm)
+                                 : confirm ? "Tap again to confirm: \(choice.label)" : choice.label)
                                 .font(.callout)
-                            if !choice.detail.isEmpty {
-                                Text(choice.detail)
-                                    .font(.footnote)
-                                    .opacity(0.7)
-                            }
+                            if !choice.detail.isEmpty { Text(choice.detail).font(.footnote) }
                         }
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -703,31 +749,134 @@ struct AnswerCard: View {
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .frame(minHeight: PlatformMetrics.controlHeight)
-                    .background(risky ? Color.red.opacity(confirm ? 1 : 0.7) : primary ? palette.accent : palette.bubble, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(risky ? destructiveFill(confirm) : primary ? palette.accent : palette.bubble,
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                     .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
                 .buttonStyle(PressStyle())
+                .accessibilityIdentifier(rowID.map { "answer-\($0)-\(choice.number)" } ?? "")
             }
-            HStack {
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        return VStack(alignment: .leading, spacing: 8) {
+            if approving {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(layout.heading)
+                            .font(.callout.weight(.semibold))
+                            .foregroundStyle(palette.text)
+                        if let warning = layout.warning {
+                            Label(warning, systemImage: "exclamationmark.triangle.fill")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(palette.text)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button {
+                        confirming = nil
+                        if model.watching { model.setWatching(false) }
+                        onAnswer?(AnswerParser.question(in: model.frame.textLines) ?? status?.title ?? "Question", "Canceled (esc)")
+                        model.press(.escape)
+                        tapped += 1
+                    } label: {
+                        Text("esc").font(.callout.monospaced()).frame(minWidth: 44, minHeight: 44)
+                    }
+                    .buttonStyle(PressStyle())
+                    .foregroundStyle(palette.secondary)
+                    .accessibilityLabel("Escape")
+                }
+                .layoutPriority(2)
+                if !layout.command.isEmpty || explanation(for: commandText) != nil {
+                    let details = VStack(alignment: .leading, spacing: 6) {
+                        if let explanation = explanation(for: commandText) {
+                            Text(explanation).font(.footnote)
+                        }
+                        if !layout.command.isEmpty {
+                            Text(layout.command).font(.footnote.monospaced()).textSelection(.enabled)
+                        }
+                    }
+                    .foregroundStyle(palette.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.codeBackground, in: RoundedRectangle(cornerRadius: 12))
+                    ViewThatFits(in: .vertical) {
+                        details
+                        ScrollView { details }.id(layout.command)
+                    }
+                    .frame(minHeight: 44, maxHeight: 156)
+                }
                 if changed {
                     Text("The question changed").font(.footnote).foregroundStyle(palette.secondary)
                 }
-                Spacer()
-                Button {
-                    if model.watching { model.setWatching(false) }
-                    onAnswer?(AnswerParser.question(in: model.frame.textLines) ?? status?.title ?? "Question", "Canceled (esc)")
-                    model.press(.escape)
-                    tapped += 1
-                } label: {
-                    Text("esc").font(.callout.monospaced()).padding(.horizontal, 12).frame(minHeight: PlatformMetrics.controlHeight)
+                // Only exceptionally tall menus need to scroll. Start at plain Yes.
+                ViewThatFits(in: .vertical) {
+                    buttons
+                    ScrollView { buttons }
                 }
-                .buttonStyle(PressStyle())
-                .foregroundStyle(palette.secondary)
-                .accessibilityLabel("Escape")
+                .layoutPriority(1)
+            } else {
+                if let danger {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label("Dangerous: \(danger)", systemImage: "exclamationmark.triangle.fill")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Color.red)
+                        if let explanation = explanation(for: commandText) {
+                            Text(explanation)
+                                .font(.footnote)
+                                .foregroundStyle(palette.text)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                }
+                // What is being approved, so "Yes" is never a blind answer.
+                if !context.isEmpty {
+                    Text(context.joined(separator: "\n"))
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(palette.text)
+                        .lineLimit(6)
+                        .textSelection(.enabled)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(palette.codeBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                Text(question ?? status?.title ?? "Waiting for you")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(palette.text)
+                    .lineLimit(5)
+                    .padding(.horizontal, 4)
+                buttons
+                HStack {
+                    if changed {
+                        Text("The question changed").font(.footnote).foregroundStyle(palette.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        if model.watching { model.setWatching(false) }
+                        onAnswer?(AnswerParser.question(in: model.frame.textLines) ?? status?.title ?? "Question", "Canceled (esc)")
+                        model.press(.escape)
+                        tapped += 1
+                    } label: {
+                        Text("esc").font(.callout.monospaced()).padding(.horizontal, 12).frame(minHeight: PlatformMetrics.controlHeight)
+                    }
+                    .buttonStyle(PressStyle())
+                    .foregroundStyle(palette.secondary)
+                    .accessibilityLabel("Escape")
+                }
             }
         }
+        .onChange(of: prompt) { invalidateConfirmation() }
+        .onChange(of: scenePhase) { invalidateConfirmation() }
+        .onDisappear { invalidateConfirmation() }
+        .task(id: confirming) {
+            guard let pending = confirming else { return }
+            try? await ContinuousClock().sleep(until: pending.deadline)
+            if !Task.isCancelled, confirming == pending { confirming = nil }
+        }
         .padding(12)
-        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .dynamicTypeSize(...(approving ? DynamicTypeSize.accessibility2 : .xxLarge))
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
@@ -740,36 +889,57 @@ struct AnswerCard: View {
         }
     }
 
-    private func select(_ choice: AnswerChoice) {
-        let lines = model.frame.textLines
-        guard AnswerParser.isStillShown(choice, in: lines) else {
-            tapped += 1
-            changed = true
-            Task {
-                try? await Task.sleep(for: .seconds(2.5))
-                changed = false
-            }
-            return
+    private func destructiveFill(_ confirm: Bool) -> Color {
+        approving ? Color(red: 0.72, green: 0.09, blue: 0.15) : Color.red.opacity(confirm ? 1 : 0.7)
+    }
+
+    private func fingerprint(_ lines: [String]) -> ApprovalFingerprint {
+        ApprovalFingerprint(terminal: rowID ?? String(describing: ObjectIdentifier(model)),
+                            lines: lines, fallback: status?.title ?? "")
+    }
+
+    private func invalidateConfirmation() {
+        confirming = nil
+        generation += 1
+    }
+
+    private func questionChanged() {
+        invalidateConfirmation()
+        tapped += 1
+        changed = true
+        Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            changed = false
         }
-        // Approving feels firm, anything else soft: the answer is felt before the screen changes.
-        let label = choice.label.lowercased()
-        if label.hasPrefix("yes") || label.hasPrefix("allow") || label.hasPrefix("approve") { approvals += 1 } else { refusals += 1 }
-        if model.watching { model.setWatching(false) }
-        if choice.number == 1, choice.label == "Yes", let scope,
-           let command = ApprovalRuleMatcher.promptCommand(lines: lines, cols: model.frame.cols, agent: status?.app) {
-            AlwaysAllowOffers.shared.offer(command: command, scope: scope)
-        }
-        let context = AnswerParser.context(in: lines)
-        let question = ([AnswerParser.question(in: lines)].compactMap { $0 } + context.suffix(1)).joined(separator: " — ")
-        onAnswer?(question.isEmpty ? (status?.title ?? "Question") : question, choice.label)
-        let steps = AnswerParser.steps(to: choice, in: AnswerParser.choices(in: lines))
+    }
+
+    private func select(_ choice: AnswerChoice, prompt: ApprovalFingerprint, authorization: ApprovalConfirmation?) {
+        let initial = generation
         Task { @MainActor in
             await model.automate {
+                // Another automation may have held the queue since the tap.
+                let lines = model.frame.textLines
+                guard initial == generation, scenePhase == .active, fingerprint(lines) == prompt,
+                      AnswerParser.isStillShown(choice, in: lines),
+                      authorization?.matches(prompt, number: choice.number) != false else {
+                    questionChanged()
+                    return
+                }
+                if ApprovalLayout.affirmative(choice) { approvals += 1 } else { refusals += 1 }
+                if model.watching { model.setWatching(false) }
+                let steps = AnswerParser.steps(to: choice, in: AnswerParser.choices(in: lines))
                 for _ in 0..<abs(steps) { model.press(steps > 0 ? .down : .up) }
                 model.press(.enter)
+                if choice.number == 1, choice.label == "Yes", let scope,
+                   let command = ApprovalRuleMatcher.promptCommand(lines: lines, cols: model.frame.cols, agent: status?.app) {
+                    AlwaysAllowOffers.shared.offer(command: command, scope: scope)
+                }
+                let question = ([AnswerParser.question(in: lines)].compactMap { $0 } + prompt.context.suffix(1)).joined(separator: " — ")
+                onAnswer?(question.isEmpty ? (status?.title ?? "Question") : question, choice.label)
             }
         }
     }
+
 }
 
 /// Claude Code's /login, finished from the chat: open the sign-in page, paste the code it gives.

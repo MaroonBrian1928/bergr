@@ -31,7 +31,7 @@ import urllib.parse
 import urllib.request
 
 # Bumped when the script changes; the app compares it with the installed copy to offer updates.
-VERSION = 30
+VERSION = 31
 CONFIG_PATH = os.path.expanduser("~/.config/bergr/push.json")
 # Windows: child processes (hc, curl, git) get no console window; the helper runs under pythonw.exe,
 # where each console child would otherwise flash a window.
@@ -244,7 +244,8 @@ def _option(text):
     return (int(m.group(1)), label, selected) if label else None
 
 
-def prompt_command(lines, cols, agent):
+def _prompt_content(lines, cols, agent):
+    """The command lines of Claude Code's Bash permission prompt (the command, maybe a description), or None."""
     """The command of Claude Code's Bash permission prompt at the bottom of the screen, when the screen
     is exactly that prompt with the cursor on "1. Yes"; None whenever unsure."""
     if agent != "claude-code" or not isinstance(cols, int):
@@ -267,10 +268,20 @@ def prompt_command(lines, cols, agent):
         content.insert(0, lines.pop())
     while lines and lines[-1] == "":
         lines.pop()
-    if not lines or lines[-1] != "Bash command" or not 1 <= len(content) <= 2:
+    # Exactly one line: a second one may be a description, but it may as well be a hidden second
+    # command (or the wrapped rest of this one), so never guess.
+    if not lines or lines[-1] != "Bash command" or not content:
+        return None
+    return content
+
+
+def prompt_command(lines, cols, agent):
+    """The prompt's command when it is exactly one screen line that can't have wrapped; else None."""
+    content = _prompt_content(lines, cols, agent) if isinstance(cols, int) else None
+    if not content or len(content) != 1:
         return None
     command = content[0]
-    # A line this long may have wrapped: the second line could be the rest of the command.
+    # A line this long may have wrapped.
     if len(command) + 8 > cols or not command_eligible(command):
         return None
     return command
@@ -280,8 +291,8 @@ def device_rules(cfg):
     """(machine id, rule) for every rule a device registered for this machine."""
     out = []
     for d in cfg.get("devices") or []:
-        if isinstance(d, dict) and isinstance(d.get("host_id"), str) and isinstance(d.get("rules"), list):
-            out += [(d["host_id"], r) for r in d["rules"] if isinstance(r, dict)]
+        if isinstance(d, dict) and isinstance(d.get("machine"), str) and isinstance(d.get("rules"), list):
+            out += [(d["machine"], r) for r in d["rules"] if isinstance(r, dict)]
     return out
 
 
@@ -334,7 +345,40 @@ def _screen_command(address, runner):
     screen = _hc_json(["read", address], runner)
     if not screen or not isinstance(screen.get("text"), str):
         return None, term
-    return prompt_command(screen["text"].split("\n"), term.get("cols"), status.get("app")), term
+    lines, cols, agent = screen["text"].split("\n"), term.get("cols"), status.get("app")
+    fg = term.get("foreground") if isinstance(term.get("foreground"), dict) else {}
+    content = _prompt_content(lines, cols, agent) if isinstance(cols, int) else None
+    if content and fg.get("pid"):
+        # Claude's transcript holds the exact pending command; the screen only shows it wrapped
+        # and maybe with a description, which can't be told apart from a second command line.
+        full = claude_pending_bash(fg.get("pid"))
+        if full is not None:
+            ok = "\n" not in full and "\r" not in full and full.startswith(content[0]) and command_eligible(full)
+            return (full if ok else None), term
+    return prompt_command(lines, cols, agent), term
+
+
+def claude_pending_bash(pid, home=None):
+    """input.command of the latest Bash tool_use in Claude's transcript without a tool_result yet, or None."""
+    pending = {}
+    for line in claude_tail(pid, home) or []:
+        if '"tool_use"' not in line and '"tool_result"' not in line:
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        content = (d.get("message") or {}).get("content") if isinstance(d, dict) else None
+        for b in content if isinstance(content, list) else []:
+            if not isinstance(b, dict):
+                continue
+            if b.get("type") == "tool_use":
+                inp = b.get("input") if isinstance(b.get("input"), dict) else {}
+                pending[b.get("id")] = inp.get("command") if b.get("name") == "Bash" else None
+            elif b.get("type") == "tool_result":
+                pending.pop(b.get("tool_use_id"), None)
+    last = list(pending.values())[-1] if pending else None
+    return last if isinstance(last, str) else None
 
 
 def auto_answer(cfg, address, runner=_hc_run):
@@ -459,49 +503,17 @@ def has_pending(path, now=None):
                for v in _load_pending(path).values())
 
 
-def _answer_keys(key_bytes):
-    return _hmac(key_bytes, b"bergr-answer-enc"), _hmac(key_bytes, b"bergr-answer-mac")
-
-
-def _answer_ad(machine, answer_id):
-    return machine.encode("utf-8") + b"\x00" + answer_id.encode("utf-8")
-
-
-def _answer_tag(mac, nonce, ad, cipher):
-    return _hmac(mac, b"\x03" + nonce + len(ad).to_bytes(4, "big") + ad + cipher)
-
-
 def seal_answer(key_bytes, machine, answer_id, choice, nonce=None):
-    """The phone's answer envelope (Shared/PushAlertKey.swift sealAnswer), base64: 0x03 || nonce (16) ||
-    ciphertext || tag (32). Keys from the 64-byte alert key: enc = HMAC-SHA256(key, "bergr-answer-enc"),
-    mac = HMAC-SHA256(key, "bergr-answer-mac"); keystream as for alerts; ad = machine || 0x00 || answerID;
-    tag = HMAC-SHA256(mac, 0x03 || nonce || uint32be(len(ad)) || ad || ciphertext). Plaintext: JSON
-    {"choice", "id", "machine"}. Here for tests and the shared test vector."""
-    if len(key_bytes) != 64:
-        raise ValueError("alert key must be 64 bytes")
-    nonce = os.urandom(16) if nonce is None else bytes(nonce)
-    enc, mac = _answer_keys(key_bytes)
-    plain = json.dumps({"choice": choice, "id": answer_id, "machine": machine},
-                       separators=(",", ":"), sort_keys=True).encode("utf-8")
-    cipher = bytes(x ^ y for x, y in zip(plain, _keystream(enc, nonce, len(plain))))
-    ad = _answer_ad(machine, answer_id)
-    return base64.b64encode(b"\x03" + nonce + cipher + _answer_tag(mac, nonce, ad, cipher)).decode("ascii")
+    """The phone's answer envelope (ver 0x05), see docs/push-v3.md. Here for tests and the shared vector."""
+    return seal(key_bytes, ENV_ANSWER, answer_ad(machine, answer_id),
+                {"choice": choice, "id": answer_id, "m": machine}, nonce)
 
 
 def open_answer(key_bytes, machine, answer_id, e):
     """The choice ("yes", "no" or an option index) in an answer envelope sealed for this machine and
     answerID; raises ValueError when it was changed, made with another key, or bound to anything else."""
-    if len(key_bytes) != 64 or not isinstance(e, str) or len(e) > 2000:
-        raise ValueError("bad envelope")
-    blob = base64.b64decode(e, validate=True)
-    if len(blob) < 1 + 16 + 32 or blob[0] != 3:
-        raise ValueError("bad envelope")
-    nonce, cipher, tag = blob[1:17], blob[17:-32], blob[-32:]
-    enc, mac = _answer_keys(key_bytes)
-    if not hmac.compare_digest(_answer_tag(mac, nonce, _answer_ad(machine, answer_id), cipher), tag):
-        raise ValueError("bad tag")
-    plain = json.loads(bytes(x ^ y for x, y in zip(cipher, _keystream(enc, nonce, len(cipher)))))
-    if not isinstance(plain, dict) or plain.get("id") != answer_id or plain.get("machine") != machine:
+    plain = open_envelope(key_bytes, ENV_ANSWER, answer_ad(machine, answer_id), e)
+    if plain.get("id") != answer_id or plain.get("m") != machine:
         raise ValueError("bound to something else")
     choice = plain.get("choice")
     if choice in ("yes", "no") or (isinstance(choice, int) and not isinstance(choice, bool) and 0 <= choice < 9):
@@ -645,9 +657,9 @@ def record_remote_answer(path, question, answer, machine, term, now=None):
 
 def fetch_answers(device, machine):
     """Takes this machine's waiting answers from the relay mailbox (it deletes them as it hands them out)."""
-    url = device["relay"].rstrip("/") + "/v1/answers?machine=" + urllib.parse.quote(machine, safe="")
+    url = device["relay"].rstrip("/") + "/v1/answers"
     req = urllib.request.Request(url, method="GET", headers={
-        "authorization": "Bearer " + device["secret"], "user-agent": f"bergr-notify/{VERSION}"})
+        "authorization": "Bearer " + device["credential"], "user-agent": "bergr-notify"})
     with urllib.request.urlopen(req, timeout=10) as resp:
         answers = parse_reply(resp.read()).get("answers")
     return [a for a in answers if isinstance(a, dict)] if isinstance(answers, list) else []
@@ -656,9 +668,10 @@ def fetch_answers(device, machine):
 def poll_answers(cfg, path, host, sender, fetch=fetch_answers, runner=_hc_run, log_path=None, now=None):
     """Fetches and handles every device's answers once. sender(title, body, address, state) pushes."""
     for device in cfg.get("devices") or []:
-        if not (isinstance(device, dict) and device.get("relay") and device.get("secret") and device.get("key")):
+        if not (isinstance(device, dict) and device.get("relay") and device.get("credential") and device.get("key")
+                and isinstance(device.get("machine"), str)):
             continue
-        machine = device.get("host_id") or host
+        machine = device["machine"]
         try:
             key = base64.b64decode(device["key"], validate=True)
             items = fetch(device, machine)
@@ -672,7 +685,7 @@ def poll_answers(cfg, path, host, sender, fetch=fetch_answers, runner=_hc_run, l
                 continue
             address = rec.get("address") or ""
             if outcome == "answered":
-                log(f"answered {detail!r} for {address} from a notification")
+                log(f"answered from a notification for {address}")
                 record_remote_answer(log_path or auto_log_path(), rec.get("title") or "", detail, machine, term)
                 sender(f"Answered {detail} on {host}", rec.get("title") or "", address, "done")
             else:
@@ -823,7 +836,7 @@ def quiet_drops_path(config_path=None):
 
 
 def device_key(device):
-    return str(device.get("secret") or device.get("token") or device.get("id") or device.get("name") or "device")
+    return str(device.get("id") or device.get("token") or device.get("name") or "device")
 
 
 def _drop_category(state, address, title):
@@ -1232,7 +1245,7 @@ class Watchdog:
                 + self.renudge(terms, pref_minutes(cfg, "renudgeMinutes", RENUDGE_DEFAULT), now))
 
 
-def send_with_answer(cfg, a, q, host, jwt_cache, poster, answers_path):
+def send_with_answer(cfg, a, q, host, jwt_cache, answers_path):
     """Sends alert `a`; answer buttons answer through the relay, so a key question gets a fresh answerID
     the helper remembers (this address, turn and question) for 10 minutes."""
     answer_id = None
@@ -1242,7 +1255,7 @@ def send_with_answer(cfg, a, q, host, jwt_cache, poster, answers_path):
         except Exception as e:
             log(f"could not save the answer id: {e}")
     send_alert(cfg, a["title"], a["body"], a["address"], host, jwt_cache,
-               on_reply=poster.learn if poster else None, state=a["state"], q=q, a=answer_id)
+               state=a["state"], q=q, a=answer_id)
 
 
 # Scheduled sends (v24): the app writes {id, address, at, text} entries to scheduled.json beside
@@ -1291,12 +1304,12 @@ def run_scheduled(path, host, runner=_hc_run, now=None):
 
 
 class WatchdogThread(threading.Thread):
-    def __init__(self, watcher, shared, watchdog, host, jwt_cache, poster, answers_path):
+    def __init__(self, watcher, shared, watchdog, host, jwt_cache, answers_path):
         super().__init__(daemon=True)
-        self.args = (watcher, shared, watchdog, host, jwt_cache, poster, answers_path)
+        self.args = (watcher, shared, watchdog, host, jwt_cache, answers_path)
 
     def run(self):
-        watcher, shared, watchdog, host, jwt_cache, poster, answers_path = self.args
+        watcher, shared, watchdog, host, jwt_cache, answers_path = self.args
         while True:
             time.sleep(WATCH_TICK)
             try:
@@ -1305,9 +1318,9 @@ class WatchdogThread(threading.Thread):
                     continue
                 for a in watchdog.tick(cfg, shared.get("terms") or {}):
                     log(f"watchdog alert for {a['address']}: {a['title']}")
-                    send_with_answer(cfg, a, a.get("q"), host, jwt_cache, poster, answers_path)
+                    send_with_answer(cfg, a, a.get("q"), host, jwt_cache, answers_path)
                 for a in run_scheduled(scheduled_path(), host):
-                    send_with_answer(cfg, a, None, host, jwt_cache, poster, answers_path)
+                    send_with_answer(cfg, a, None, host, jwt_cache, answers_path)
             except Exception as e:
                 log(f"watchdog failed: {e}")
 
@@ -1804,45 +1817,6 @@ def alerts_for(prev_state, line, machine=""):
     return {"last": last, "sent": sent, "terms": terms}, alerts
 
 
-def activity_summary(terms, rows=False, host_id="", machine="", hide_after=0, now=None):
-    """This machine's agents for the phone's Live Activity: how many need the user, work, are done,
-    and (with `rows`, when the phone chose full content) the top three, needs-you first. Finished
-    agents unchanged for longer than `hide_after` seconds (the phone's setting; 0: never) don't count."""
-    now = time.time() if now is None else now
-    needs, working, done = [], [], []
-    for term in terms.values():
-        status = term.get("status") if isinstance(term.get("status"), dict) else {}
-        state = status.get("state")
-        if state not in ("blocked", "working", "done"):
-            continue
-        if state == "done" and hide_after > 0:
-            stamp = term.get("status_ms") or term.get("created_ms") or 0
-            if isinstance(stamp, (int, float)) and stamp > 0 and now - stamp / 1000 > hide_after:
-                continue
-        if state == "blocked":
-            needs.append(term)
-        elif state == "working":
-            working.append(term)
-        else:
-            done.append(term)
-    out = {"needsYou": len(needs), "working": len(working), "done": len(done)}
-    if rows:
-        def row(term, needs_you):
-            status = term.get("status") or {}
-            app = status.get("app") or ""
-            kind = {"claude-code": "claude", "codex": "codex", "antigravity": "antigravity"}.get(app, "shell")
-            name = _text(term.get("name")) or _text(term.get("title")) or term.get("address", "")
-            said = _text(status.get("msg")) or _text(status.get("title")) or ("Needs you" if needs_you else "Working")
-            return {"kind": kind, "title": name[:60], "status": said[:80], "machine": machine[:40],
-                    "needsYou": needs_you, "host": host_id[:64], "address": term.get("address", "")[:64]}
-        out["rows"] = ([row(t, True) for t in needs] + [row(t, False) for t in working])[:3]
-    return out
-
-
-def _counts(summary):
-    return (summary["needsYou"], summary["working"], summary["done"])
-
-
 def parse_reply(raw):
     """The relay's JSON reply as a dict; {} when there is none or it isn't JSON."""
     try:
@@ -1852,86 +1826,39 @@ def parse_reply(raw):
     return answer if isinstance(answer, dict) else {}
 
 
-class ActivityPoster:
-    """Posts this machine's summary to the relay for the phone's Live Activity, only when something
-    the phone shows has changed, so the traffic stays about as rare as push alerts:
-    - Inactive (the relay last said no activity, or hasn't said): counts only, and only when a count
-      changes: at least 2 s apart, at once when someone newly needs the user. Nothing while all counts
-      are zero. A 300 s beat while any count is non-zero, for phone apps that don't seed the activity.
-    - Active: a count change at least 2 s after the last post (at once when someone newly needs the
-      user). In "full" mode, a change to row text or status alone at most every 20 s. A 300 s beat
-      while any count is non-zero.
-    A post that fails is not recorded; the same change is sent again after 30 s."""
-    MIN_GAP, TEXT_GAP, BEAT, RETRY_DELAY = 2, 20, 300, 30
-    # The "I'm alive" beat to the relay, even when every count is zero: the relay tells the phone when
-    # a machine that was working goes silent (see heartbeat).
-    HEARTBEAT = 300
-    ZERO = {"needsYou": 0, "working": 0, "done": 0}
+class Heartbeat:
+    """Every 5 minutes tells each relay "this machine is alive" (/v1/heartbeat). While agents work (and
+    the phone wants error alerts) the beat carries a sealed "went quiet" alert the relay sends only if
+    the beats stop. Nothing else about this machine reaches the relay."""
+    INTERVAL, RETRY_DELAY = 300, 30
 
     def __init__(self):
-        self.devices = {}  # secret -> {"mode", "active", "last", "at", "retry_at", "hide_after"}
+        self.devices = {}  # device id -> {"at", "retry"}
 
-    def _device(self, secret):
-        return self.devices.setdefault(secret, {"mode": "counts", "active": None, "last": None,
-                                                "at": 0, "retry_at": 0})
+    def request(self, device, terms, host, now):
+        """(url, headers, body bytes) for the next beat."""
+        body = {}
+        if device.get("errors") is not False:
+            working = working_count(terms)
+            if working > 0:
+                try:
+                    plural = "agent was" if working == 1 else "agents were"
+                    body["quiet"] = encrypt_alert(
+                        device_key_bytes(device), device["machine"], "Bergr",
+                        f"{host[:100]} went quiet while {working} {plural} working", "", "quiet", now=now)
+                except Exception as e:
+                    log(f"quiet alert sealing failed ({type(e).__name__}); beating without it")
+        headers = {"authorization": "Bearer " + device["credential"], "content-type": "application/json",
+                   "user-agent": "bergr-notify"}
+        return device["relay"].rstrip("/") + "/v1/heartbeat", headers, json.dumps(body).encode("utf-8")
 
-    def due(self, secret, summary, now):
-        d = self._device(secret)
-        if now < d["retry_at"]:
+    def beat(self, device, terms, host, now):
+        """Returns True when a beat was sent. A failed one is tried again after RETRY_DELAY."""
+        d = self.devices.setdefault(str(device.get("id") or device.get("machine")), {"at": 0, "retry": 0})
+        if now < d["at"] + self.INTERVAL or now < d["retry"]:
             return False
-        prev = d["last"] or self.ZERO
-        gap = now - d["at"]
-        if _counts(summary) != _counts(prev):
-            return summary["needsYou"] > prev["needsYou"] or gap >= self.MIN_GAP
-        if d["active"] and d["last"] is not None and summary != d["last"] and gap >= self.TEXT_GAP:
-            return True
-        return any(_counts(summary)) and gap >= self.BEAT
-
-    def post(self, device, terms, host, now):
-        secret = device["secret"]
-        d = self._device(secret)
-        host_id = device.get("host_id") or host
-        rows = bool(d["active"]) and d["mode"] == "full"
-        summary = activity_summary(terms, rows=rows, host_id=host_id, machine=host,
-                                   hide_after=d.get("hide_after", 86400), now=now)
-        if not self.due(secret, summary, now):
-            return
-        urgent = summary["needsYou"] > (d["last"] or self.ZERO)["needsYou"]
-        d["at"] = now
-        url = device["relay"].rstrip("/") + "/v1/activity/state"
-        body = dict(summary, machine=host_id[:100], urgent=urgent)
-        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST", headers={
-            "authorization": "Bearer " + secret, "content-type": "application/json",
-            "user-agent": f"bergr-notify/{VERSION}"})
-        try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                if resp.status != 200:
-                    raise RuntimeError(f"HTTP {resp.status}")
-                raw = resp.read()
-        except Exception as e:
-            log(f"live activity update failed: {e}")
-            d["retry_at"] = now + self.RETRY_DELAY
-            return
-        d["last"] = summary
-        d["retry_at"] = 0
-        self.learn(secret, parse_reply(raw))
-
-    def heartbeat(self, device, terms, host, now):
-        """Every HEARTBEAT seconds (5 min), posts machine id, name, counts and helper version to the
-        relay's /v1/heartbeat, idle or not. A failed beat is tried again after RETRY_DELAY. Returns
-        True when a beat was sent."""
-        d = self._device(device["secret"])
-        if now < d.get("hb_at", 0) + self.HEARTBEAT or now < d.get("hb_retry", 0):
-            return False
-        host_id = device.get("host_id") or host
-        summary = activity_summary(terms, rows=False, host_id=host_id, machine=host,
-                                   hide_after=d.get("hide_after", 86400), now=now)
-        body = {"machine": host_id[:100], "name": host[:100], "needsYou": summary["needsYou"],
-                "working": summary["working"], "done": summary["done"], "version": VERSION}
-        req = urllib.request.Request(device["relay"].rstrip("/") + "/v1/heartbeat",
-                                     data=json.dumps(body).encode("utf-8"), method="POST", headers={
-            "authorization": "Bearer " + device["secret"], "content-type": "application/json",
-            "user-agent": f"bergr-notify/{VERSION}"})
+        url, headers, data = self.request(device, terms, host, now)
+        req = urllib.request.Request(url, data=data, method="POST", headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
                 if resp.status != 200:
@@ -1939,30 +1866,10 @@ class ActivityPoster:
                 resp.read()
         except Exception as e:
             log(f"heartbeat failed: {e}")
-            d["hb_retry"] = now + self.RETRY_DELAY
+            d["retry"] = now + self.RETRY_DELAY
             return False
-        d["hb_at"] = now
-        d["hb_retry"] = 0
+        d["at"], d["retry"] = now, 0
         return True
-
-    def learn(self, secret, answer):
-        """Takes the relay's reply, to a post or to a push alert. Ignored when it has no "active"
-        (an old relay)."""
-        if "active" not in answer:
-            return
-        d = self._device(secret)
-        d["active"] = bool(answer["active"])
-        if isinstance(answer.get("hide_after"), int):
-            if answer["hide_after"] != d.get("hide_after"):
-                d["at"] = 0  # A different setting: send the counts it gives right away.
-            d["hide_after"] = answer["hide_after"]
-        if not d["active"]:
-            d["mode"] = "counts"
-            return
-        mode = answer.get("mode") if answer.get("mode") in ("counts", "full") else "counts"
-        if mode != d["mode"]:
-            d["mode"] = mode
-            d["at"] = 0  # The mode changed (full content now): send the rows right away.
 
 
 # ---- I/O
@@ -2057,100 +1964,149 @@ def _keystream(enc, nonce, length):
     return b"".join(_hmac(enc, nonce + i.to_bytes(4, "big")) for i in range((length + 31) // 32))
 
 
-def encrypt_alert(key_bytes, title, body, nonce=None, q=None, a=None):
-    """Base64 blob the phone's Notification Service Extension decrypts (see Shared/PushAlertKey.swift).
-    Version 2, standard library only: 0x02 || nonce (16) || ciphertext || tag (32). With the 64-byte
-    alert key: enc = HMAC-SHA256(key, "bergr-enc"), mac = HMAC-SHA256(key, "bergr-mac"); keystream
-    block i = HMAC-SHA256(enc, nonce || uint32be(i)); ciphertext = plaintext XOR keystream;
-    tag = HMAC-SHA256(mac, 0x02 || nonce || ciphertext)."""
+ENV_ALERT, ENV_ANSWER, PAD = 4, 5, 256
+MAX_ENVELOPE = 3000
+
+
+def _machine_keys(key_bytes):
+    """(enc, mac) from the 64-byte machine key: enc = key[0:32], mac = key[32:64]."""
     if len(key_bytes) != 64:
-        raise ValueError("alert key must be 64 bytes")
+        raise ValueError("machine key must be 64 bytes")
+    return key_bytes[:32], key_bytes[32:]
+
+
+def _tag(mac, ver, nonce, ad, cipher):
+    return _hmac(mac, bytes([ver]) + nonce + len(ad).to_bytes(4, "big") + ad + cipher)
+
+
+def alert_ad(machine):
+    return b"bergr-v3-alert\x00" + machine.encode("utf-8")
+
+
+def answer_ad(machine, answer_id):
+    return b"bergr-v3-answer\x00" + machine.encode("utf-8") + b"\x00" + answer_id.encode("utf-8")
+
+
+def seal(key_bytes, ver, ad, content, nonce=None):
+    """docs/push-v3.md envelope: base64([ver] || nonce || ciphertext || tag). The plaintext is compact
+    sorted-key JSON padded with spaces to a multiple of 256 bytes. Raises ValueError when it can't."""
+    enc, mac = _machine_keys(key_bytes)
     nonce = os.urandom(16) if nonce is None else bytes(nonce)
     if len(nonce) != 16:
         raise ValueError("nonce must be 16 bytes")
-    content = {"title": title, "body": body}
+    plain = json.dumps(content, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    plain += b" " * (-len(plain) % PAD)
+    cipher = bytes(x ^ y for x, y in zip(plain, _keystream(enc, nonce, len(plain))))
+    e = base64.b64encode(bytes([ver]) + nonce + cipher + _tag(mac, ver, nonce, ad, cipher)).decode("ascii")
+    if len(e) > MAX_ENVELOPE:
+        raise ValueError("envelope too long")
+    return e
+
+
+def open_envelope(key_bytes, ver, ad, e):
+    """The JSON object in an envelope; ValueError when it is malformed, changed, or bound to another ad."""
+    enc, mac = _machine_keys(key_bytes)
+    if not isinstance(e, str) or len(e) > MAX_ENVELOPE:
+        raise ValueError("bad envelope")
+    blob = base64.b64decode(e, validate=True)
+    if len(blob) < 1 + 16 + 32 or blob[0] != ver:
+        raise ValueError("bad envelope")
+    nonce, cipher, tag = blob[1:17], blob[17:-32], blob[-32:]
+    if not hmac.compare_digest(_tag(mac, ver, nonce, ad, cipher), tag):
+        raise ValueError("bad tag")
+    content = json.loads(bytes(x ^ y for x, y in zip(cipher, _keystream(enc, nonce, len(cipher)))))
+    if not isinstance(content, dict):
+        raise ValueError("bad envelope")
+    return content
+
+
+def collapse_id(key_bytes, kind, address):
+    """The relay's apns-collapse-id for this alert: a finished agent never replaces a pending question."""
+    _, mac = _machine_keys(key_bytes)
+    return b64url(_hmac(mac, f"bergr-v3-collapse|{kind}|{address}".encode("utf-8")))[:22]
+
+
+def encrypt_alert(key_bytes, machine, title, body, address="", kind="alert", q=None, a=None,
+                  now=None, event_id=None, nonce=None):
+    """A sealed v3 alert (ver 0x04). Alerts expire in an hour, quiet ones in a day."""
+    now = int(time.time() if now is None else now)
+    content = {"t": title[:100], "b": body[:400], "addr": address[:64], "k": kind,
+               "i": event_id or os.urandom(16).hex(), "x": now + (86400 if kind == "quiet" else 3600)}
     if q:
         content["q"] = q  # {"title", "options" (up to 4), "keys"}: the phone's answer buttons
-    if a:
-        content["a"] = a  # the answerID: the buttons answer through the relay, without opening the app
-    plain = json.dumps(content, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    enc, mac = _hmac(key_bytes, b"bergr-enc"), _hmac(key_bytes, b"bergr-mac")
-    cipher = bytes(a ^ b for a, b in zip(plain, _keystream(enc, nonce, len(plain))))
-    signed = b"\x02" + nonce + cipher
-    return base64.b64encode(signed + _hmac(mac, signed)).decode("ascii")
+        if a:
+            content["a"] = a  # the answerID: the buttons answer through the relay, without opening the app
+    return seal(key_bytes, ENV_ALERT, alert_ad(machine), content, nonce)
 
 
-def decrypt_alert(key_bytes, blob):
-    """Inverse of encrypt_alert (for tests). Raises ValueError when the tag doesn't match."""
-    if len(key_bytes) != 64 or len(blob) < 1 + 16 + 32 or blob[0] != 2:
-        raise ValueError("not a v2 blob")
-    signed, tag = blob[:-32], blob[-32:]
-    if not hmac.compare_digest(_hmac(_hmac(key_bytes, b"bergr-mac"), signed), tag):
-        raise ValueError("bad tag")
-    nonce, cipher = signed[1:17], signed[17:]
-    stream = _keystream(_hmac(key_bytes, b"bergr-enc"), nonce, len(cipher))
-    return json.loads(bytes(a ^ b for a, b in zip(cipher, stream)))
+def decrypt_alert(key_bytes, machine, e):
+    """Inverse of encrypt_alert (for tests)."""
+    return open_envelope(key_bytes, ENV_ALERT, alert_ad(machine), e)
 
 
-def relay_request(device, title, body, address, host, state=None, q=None, a=None):
-    """(url, headers, body bytes) for a push through the relay."""
-    url = device["relay"].rstrip("/") + "/v1/push"
-    payload = {"title": title[:100], "body": body[:400], "address": address[:64], "host": host[:100]}
-    if device.get("key"):
-        # Never send the text in the clear when the phone has a key; fall back to a generic alert.
-        try:
-            key = base64.b64decode(device["key"], validate=True)
-            payload = {"e": encrypt_alert(key, title[:100], body[:400], q=q, a=a if q else None), "address": address[:64], "host": host[:100]}
-        except Exception as e:
-            log(f"alert encryption failed ({type(e).__name__}); sending without text")
-            payload = {"title": "Bergr", "body": "An agent needs you", "address": address[:64], "host": host[:100]}
+def device_key_bytes(device):
+    return base64.b64decode(device["key"], validate=True)
+
+
+def relay_request(device, title, body, address, host, state=None, q=None, a=None, now=None, nonce=None):
+    """(url, headers, body bytes) for a push through the relay, or None when the alert can't be sealed
+    (it is then skipped, never sent in the clear). Body: {e, c, level?}; the relay sees no text."""
+    try:
+        key = device_key_bytes(device)
+        machine = device["machine"]
+        e = encrypt_alert(key, machine, title, body, address, "health" if address == "health" else "alert",
+                          q=q, a=a, now=now, nonce=nonce)
+        c = collapse_id(key, "question" if q else "alert", address[:64])
+    except Exception as err:
+        log(f"alert sealing failed ({type(err).__name__}); alert skipped")
+        return None
+    payload = {"e": e, "c": c}
     if state in URGENCY:
-        payload["state"] = state  # in the clear: the relay needs it for the interruption level
+        payload["level"] = URGENCY[state]
     # Cloudflare turns away Python's default User-Agent (error 1010), so name ourselves.
-    headers = {"authorization": "Bearer " + device["secret"], "content-type": "application/json",
-               "user-agent": f"bergr-notify/{VERSION}"}
-    return url, headers, json.dumps(payload).encode("utf-8")
+    headers = {"authorization": "Bearer " + device["credential"], "content-type": "application/json",
+               "user-agent": "bergr-notify"}
+    return device["relay"].rstrip("/") + "/v1/push", headers, json.dumps(payload).encode("utf-8")
 
 
 def send_relay(device, title, body, address, host, state=None, q=None, a=None):
-    """Sends one push through the device's relay. Returns the relay's reply (see ActivityPoster.learn)."""
-    url, headers, data = relay_request(device, title, body, address, host, state, q, a)
+    """Sends one push through the device's relay."""
+    request = relay_request(device, title, body, address, host, state, q, a)
+    if request is None:
+        raise RuntimeError("could not seal the alert; skipped")
+    url, headers, data = request
     req = urllib.request.Request(url, data=data, method="POST", headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
-            return parse_reply(resp.read())
+            resp.read()
     except urllib.error.HTTPError as e:
         if e.code == 410:
             raise RuntimeError("the phone is no longer registered (turn push alerts off and on again in Bergr)")
-        raise RuntimeError(f"relay HTTP {e.code}: {e.read()[:200].decode('utf-8', 'replace')}")
+        raise RuntimeError(f"relay HTTP {e.code}")
 
 
-def send_alert(cfg, title, body, address, host, jwt_cache, on_reply=None, state=None, q=None, a=None):
+def send_alert(cfg, title, body, address, host, jwt_cache, state=None, q=None, a=None):
     """Sends one alert to every device (through its relay, or straight to APNs with a key on this
-    machine) or to the ntfy topic. Returns the successful sends. on_reply(secret, reply) gets each
-    relay's reply."""
+    machine) or to the ntfy topic. Returns the successful sends."""
     mode = cfg.get("mode", "apns")
     sent = 0
     devices = [d for d in cfg.get("devices") or [] if isinstance(d, dict)]
-    # Devices registered through a relay carry its address and a secret; the relay holds the key.
-    # A device with "alerts": false wants only the Live Activity kept current, not notifications.
+    # Devices registered through a relay carry its address, a helper credential and this machine's key.
+    # A device with "alerts": false wants no notifications.
     def wanted(d):
         verdict = prefs_verdict(d.get("prefs"), state, address)
         if verdict == "quiet" and _drop_path and d.get("alerts", True) is not False:
             record_quiet_drop(_drop_path, d, state, address, title)
         return verdict == "send"
 
-    for device in [d for d in devices if d.get("relay") and d.get("secret") and d.get("alerts", True) is not False
+    for device in [d for d in devices if d.get("relay") and d.get("credential") and d.get("alerts", True) is not False
                    and wanted(d)]:
         try:
-            # The app's own id for this machine when it gave one, so a tap opens the right one.
-            reply = send_relay(device, title, body, address, device.get("host_id") or host, state, q, a)
+            send_relay(device, title, body, address, host, state, q, a)
             sent += 1
-            if on_reply and isinstance(reply, dict):
-                on_reply(device["secret"], reply)
         except Exception as e:
             log(f"push to {device.get('name', 'device')} through the relay failed: {e}")
-    cfg = dict(cfg, devices=[d for d in devices if not (d.get("relay") and d.get("secret"))])
+    cfg = dict(cfg, devices=[d for d in devices if not d.get("relay")])
     if mode == "apns":
         now = int(time.time())
         for device in cfg.get("devices") or []:
@@ -2178,7 +2134,7 @@ def run():
     jwt_cache = JwtCache()
     host = socket.gethostname()
     state = initial_state()
-    poster = ActivityPoster()
+    beater = Heartbeat()
     health_at = 0.0
     health_path = health_state_path()
     global _drop_path
@@ -2190,7 +2146,7 @@ def run():
     AnswerPoller(watcher, answers_path, host, jwt_cache).start()
     watchdog = Watchdog(host=host)
     shared = {"terms": {}}
-    WatchdogThread(watcher, shared, watchdog, host, jwt_cache, poster, answers_path).start()
+    WatchdogThread(watcher, shared, watchdog, host, jwt_cache, answers_path).start()
     while True:
         try:
             proc = subprocess.Popen(["hc", "events", "--json"], stdout=subprocess.PIPE,
@@ -2229,27 +2185,26 @@ def run():
                             flush_quiet_drops(cfg, host, jwt_cache, _drop_path)
                         except Exception as e:
                             log(f"quiet-hours summary failed: {e}")
-                    # Every line (a change, or the 15 s heartbeat): the Live Activity may be due.
+                    # Every line (a change, or the 15 s tick): a heartbeat may be due (every 5 minutes).
                     for device in cfg.get("devices") or []:
-                        if isinstance(device, dict) and device.get("relay") and device.get("secret"):
-                            poster.post(device, state.get("terms", {}), host, time.time())
-                            poster.heartbeat(device, state.get("terms", {}), host, time.time())
+                        if isinstance(device, dict) and device.get("relay") and device.get("credential"):
+                            beater.beat(device, state.get("terms", {}), host, time.time())
                     if not alerts:
                         continue
                     for a in alerts:
                         done = auto_answer(cfg, a["address"]) if a["state"] == "blocked" else None
                         if done:
                             command, rule, term = done
-                            log(f"auto-approved {command!r} for {a['address']}")
+                            log(f"auto-approved for {a['address']}")
                             record_auto_answer(auto_log_path(), command, rule, term)
                             # Quiet (passive, like a finished agent): nothing to do.
                             send_alert(cfg, f"Auto-approved `{command}` on {host}", a["body"], a["address"], host,
-                                       jwt_cache, on_reply=poster.learn, state="done")
+                                       jwt_cache, state="done")
                             continue
                         log(f"alert for {a['address']}: {a['title']}")
                         q = alert_answers(cfg, a)
                         watchdog.note_alert(a, q)
-                        send_with_answer(cfg, a, q, host, jwt_cache, poster, answers_path)
+                        send_with_answer(cfg, a, q, host, jwt_cache, answers_path)
             finally:
                 if proc.poll() is None:
                     proc.kill()

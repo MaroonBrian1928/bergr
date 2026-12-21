@@ -25,11 +25,12 @@ final class LiveActivityController {
     private static var retained: LiveActivityController?
     /// One line for RootView: creates and starts the controller once.
     static func run(sessions: SessionStore) {
-        guard retained == nil else { return }
+        guard !sessions.isolated, retained == nil else { return }
         let controller = LiveActivityController(sessions: sessions)
         retained = controller
         AnswerIntentBridge.handler = { [weak controller] request in
             // Through the relay when an alert for this terminal left an answerID; else over SSH.
+            if RemoteAnswer.intentStale(request, latest: { RemoteAnswer.latest(machine: $0, address: $1) }) { return }
             if await RemoteAnswer.sendIntent(request) { return }
             await controller?.answer(request)
         }
@@ -194,11 +195,15 @@ final class LiveActivityController {
         writeSnapshot()
     }
 
-    private func machines() -> [LiveActivityMachine] {
+    /// The widget, badge and Lock Screen share this list, even during a mixed demo.
+    static func realMachines(in sessions: SessionStore) -> [LiveActivityMachine] {
         sessions.ids.compactMap { id in
-            sessions.existing(id).map { LiveActivityMachine(host: id, name: $0.host.name, terminals: $0.terminals) }
+            guard let session = sessions.existing(id), !session.host.isDemo else { return nil }
+            return LiveActivityMachine(host: id, name: session.host.name, terminals: session.terminals)
         }
     }
+
+    private func machines() -> [LiveActivityMachine] { Self.realMachines(in: sessions) }
 
     /// The Live Activity's settings for when Bergr isn't kept connected: updated by the machines
     /// through the push relay instead (Settings → Live Activity), showing counts only unless full
@@ -210,18 +215,11 @@ final class LiveActivityController {
 
     /// Kept connected, the app updates the activity itself; otherwise the relay does, if set up.
     private var byPush: Bool {
-        !KeepAlive.shared.enabled && Self.pushEnabled && PushRegistration.shared.relaySecret != nil
-    }
-
-    /// Only the built-in demo machine is added: the app shows its agents itself, with the question
-    /// and buttons, whatever the push settings (nothing real to keep private, no helper to push).
-    private var demoOnly: Bool {
-        let hosts = sessions.ids.compactMap { sessions.existing($0)?.host }
-        return !hosts.isEmpty && hosts.allSatisfy(\.isDemo)
+        // Push protocol v3 has no relay Live Activity updates: the app always updates it itself.
+        false
     }
 
     private func current() -> State? {
-        if demoOnly { return Self.content(machines: machines(), screens: screens) }
         // Settings → Live Activity, whichever way updates come.
         guard Self.pushEnabled else { return nil }
         if KeepAlive.shared.enabled { return Self.content(machines: machines(), screens: screens) }
@@ -280,6 +278,7 @@ final class LiveActivityController {
 
     private func observe() {
         withObservationTracking {
+            _ = machines() // Widget updates also track terminals when Live Activities are off.
             _ = current()
         } onChange: { [weak self] in
             Task { @MainActor in
@@ -292,7 +291,7 @@ final class LiveActivityController {
     }
 
     private func reconcile() {
-        if inBackground, KeepAlive.shared.enabled || demoOnly { prefetchScreens() }
+        if inBackground, KeepAlive.shared.enabled { prefetchScreens() }
         // Updated by push: once started it belongs to the machines and the relay (the session
         // ignores us). The app lets go of its machines in the background (they'd look empty).
         guard inBackground else {

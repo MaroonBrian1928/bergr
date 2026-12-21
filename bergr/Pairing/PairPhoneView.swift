@@ -114,14 +114,12 @@ struct PairPhoneView: View {
     }
 
     private func poll(_ offer: PairingOffer) async {
-        guard let url = offer.mailboxURL else { return }
+        guard let request = offer.mailboxRequest else { return }
         while !Task.isCancelled {
             if offer.isExpired() {
                 phase = .failed("The code expired. Show a new one to try again.")
                 return
             }
-            var request = URLRequest(url: url)
-            request.cachePolicy = .reloadIgnoringLocalCacheData
             if let (data, response) = try? await URLSession.shared.data(for: request),
                (response as? HTTPURLResponse)?.statusCode == 200 {
                 do {

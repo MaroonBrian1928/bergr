@@ -18,7 +18,7 @@ extension ChatAttachment {
 
 enum CameraAvailability {
     // `-bergr.demoAttach YES` (screenshots): the whole menu, as on a phone, even in the simulator.
-    private static var demo: Bool { UserDefaults.standard.bool(forKey: "bergr.demoAttach") }
+    private static var demo: Bool { debugFlag("bergr.demoAttach") }
     static var canTakePhoto: Bool { demo || UIImagePickerController.isSourceTypeAvailable(.camera) }
     static var canScan: Bool { demo || VNDocumentCameraViewController.isSupported }
 }

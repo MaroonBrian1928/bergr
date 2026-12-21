@@ -64,19 +64,8 @@ struct LiveActivityEnvironment {
                     content: ActivityContent(state: state, staleDate: LiveActivityHandle.staleDate()), pushType: pushed ? .token : nil)
                 return LiveActivityHandle(activity, note: LiveActivityController.note)
             },
-            relay: { method, body in
-                guard let secret = PushRegistration.shared.relaySecret else { return false }
-                var request = URLRequest(url: PushRegistration.relayURL.appending(path: "v1/activity"))
-                request.httpMethod = method
-                request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
-                if let body {
-                    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                    request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-                }
-                let status = (try? await URLSession.shared.data(for: request))
-                    .flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
-                return status.map { (200..<300).contains($0) } ?? false
-            },
+            // Push protocol v3 removed relay Live Activity updates (/v1/activity): never registered.
+            relay: { _, _ in false },
             beginBackgroundTime: {
                 let app = UIApplication.shared
                 var id = UIBackgroundTaskIdentifier.invalid

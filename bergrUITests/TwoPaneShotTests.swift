@@ -14,7 +14,7 @@ final class TwoPaneShotTests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 15))
         first.tap()
         sleep(3)
-        let second = app.staticTexts["Upgraded Postgres to 18"].firstMatch
+        let second = app.staticTexts["Upgraded Database to 18"].firstMatch
         XCTAssertTrue(second.waitForExistence(timeout: 10))
         second.press(forDuration: 1.2)
         sleep(1)
@@ -45,7 +45,7 @@ final class TwoPaneShotTests: XCTestCase {
 
         // Most people work with the sidebar hidden: collapse it and check the panes still stand apart.
         app.buttons["primary.leading"].firstMatch.tap()
-        let sidebarRow = app.staticTexts["Upgraded Postgres to 18"].firstMatch
+        let sidebarRow = app.staticTexts["Upgraded Database to 18"].firstMatch
         let gone = expectation(for: NSPredicate(format: "isHittable == false"), evaluatedWith: sidebarRow)
         wait(for: [gone], timeout: 5)
         sleep(1)

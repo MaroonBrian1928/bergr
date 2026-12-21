@@ -13,6 +13,7 @@ enum SharedSettings {
     /// The App Group's defaults, with what this build saved on its own merged in once; plain
     /// `.standard` where there is no group (the Mac app, tests).
     static let defaults: UserDefaults = {
+        guard !debugFlag("bergr.demo") else { return .standard }
         guard let id = BergrAppGroup.id, let group = UserDefaults(suiteName: id) else { return .standard }
         merge(from: .standard, into: group)
         return group
@@ -77,10 +78,12 @@ struct MachinesExport: Codable, Transferable {
     @MainActor
     func apply(to store: HostStore, knownKeys: Set<UUID>, fallbackKey: UUID?,
                defaults: UserDefaults = SharedSettings.defaults) -> Int {
+        guard !store.isolated else { return 0 }
         let current = defaults.dictionary(forKey: SharedSettings.knownHostsKey) as? [String: String] ?? [:]
         defaults.set(current.merging(hostKeys) { mine, _ in mine }, forKey: SharedSettings.knownHostsKey)
         var count = 0
         for var machine in machines where !machine.isDemo && !machine.isLocal {
+            guard !store.hosts.contains(where: { $0.id == machine.id && $0.isDemo }) else { continue }
             // A key that isn't on this device, or none (a Mac's machine signing in with its own ssh).
             if machine.keyID.map({ !knownKeys.contains($0) }) ?? true {
                 machine.keyID = fallbackKey

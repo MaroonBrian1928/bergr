@@ -23,7 +23,8 @@ struct PairingTests {
         #expect(decoded.v == 1)
         #expect(Base64URL.decode(decoded.token)?.count == 16)
         #expect(decoded.macPublicKey != nil)
-        #expect(offer.mailboxURL?.absoluteString == "https://relay.example/pair/\(decoded.token)")
+        #expect(offer.mailboxRequest?.url?.absoluteString == "https://relay.example/v1/pair")
+        #expect(offer.mailboxRequest?.value(forHTTPHeaderField: "Authorization") == "Pair \(decoded.token)")
     }
 
     @Test func payloadHoldsOnlyTheListedFields() throws {

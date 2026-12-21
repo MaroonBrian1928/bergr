@@ -341,20 +341,59 @@ def sent_file_images(eid, files, cwd=None):
     yield from path_images(eid, [p for p in paths if p])
 
 
+def image_roots():
+    """Folders a linked or sent image may come from: the conversation's folder and the agents' own
+    image and attachment folders, and the temp dir. Transcript text names the paths, so anything
+    else (an absolute path elsewhere, '..', a symlink out) is refused."""
+    import tempfile
+    roots = [getattr(sys.modules.get(__name__), "CWD", None) or globals().get("CWD"),
+             os.path.join(HOME, ".claude"), os.path.join(HOME, ".codex"),
+             os.path.join(HOME, ".gemini", "antigravity-cli"), tempfile.gettempdir(), "/tmp"]
+    return [os.path.realpath(r) for r in roots if isinstance(r, str) and r and r != "-"]
+
+
+def image_allowed(path, roots=None):
+    real = os.path.realpath(path)
+    return any(real == r or real.startswith(r.rstrip("/") + "/") for r in (roots or image_roots()))
+
+
+def image_magic(head):
+    """The image's MIME type from its first bytes, or None when it isn't a PNG/JPEG/GIF/WebP/HEIC."""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head[4:8] == b"ftyp" and head[8:12] in (b"heic", b"heix", b"mif1", b"msf1", b"heim", b"heis", b"hevc"):
+        return "image/heic"
+    return None
+
+
 def path_images(eid, paths):
     seen = []
+    roots = image_roots()
     for path in paths:
         if path in seen:
             continue
         seen.append(path)
         try:
-            if not os.path.isfile(path) or os.path.getsize(path) > MAX_IMAGE:
+            if not image_allowed(path, roots):
                 continue
-            with open(path, "rb") as fh:
-                data = base64.b64encode(fh.read()).decode()
+            real = os.path.realpath(path)
+            if not os.path.isfile(real) or os.path.getsize(real) > MAX_IMAGE:
+                continue
+            with open(real, "rb") as fh:
+                raw = fh.read(MAX_IMAGE + 1)
         except OSError:
             continue
-        ev = image_event(f"{eid}.file{len(seen)}", "assistant", IMAGE_TYPES[path.rsplit(".", 1)[1].lower()], data)
+        mime = image_magic(raw[:16])
+        if not mime or len(raw) > MAX_IMAGE:
+            continue
+        data = base64.b64encode(raw).decode()
+        ev = image_event(f"{eid}.file{len(seen)}", "assistant", mime, data)
         if ev:
             yield ev
 
@@ -864,6 +903,13 @@ class Claude:
     project = None
 
 
+    def shell_end(self, task, status, at):
+        if not hasattr(self, "shell_ends"):
+            self.shell_ends = {}
+        self.shell_ends[task] = bg_event(task, state="done" if status in ("completed", "stopped manually") else "failed",
+                                         summary="" if status == "completed" else status, ended=round(at))
+        return self.shell_ends[task].copy()
+
     def bg_ended(self, text, d):
         """Background shells a <task-notification> says have ended."""
         for ids, status in TASK_NOTE.findall(text):
@@ -874,9 +920,7 @@ class Claude:
                 if task.startswith("a") or task.startswith("__"):
                     continue
                 BG.pop(task, None)
-                yield bg_event(task, state="done" if status == "completed" else "failed",
-                               summary="" if status == "completed" else status,
-                               ended=round(record_time(d) or time.time()))
+                yield self.shell_end(task, status, record_time(d) or time.time())
 
     def unqueue(self, text):
         """A queued message the agent took in (as a user message or a queued-command attachment):
@@ -934,6 +978,17 @@ class Claude:
         # if no message has been sent in the new one yet.
         if sid and self.project:
             return os.path.join(self.project, f"{sid}.jsonl")
+        # A new session (Bergr's New Session) has its metadata at once but writes no transcript
+        # until the first prompt: follow the file it will write, in the project folder Claude names
+        # after the working directory (every character but letters and digits becomes "-").
+        if sid and matched_pid:
+            try:
+                cwd = load_meta(meta).get("cwd") or CWD
+            except Exception:
+                cwd = CWD
+            if isinstance(cwd, str) and cwd:
+                self.project = os.path.join(base, "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd))
+                return os.path.join(self.project, f"{sid}.jsonl")
         return None
 
     results = None  # tool_use id -> {"error", "async"} of the parent's finished tool calls
@@ -1020,13 +1075,24 @@ class Claude:
                 text = next((result_text(b.get("content")) for b in d["message"]["content"]
                              if isinstance(b, dict) and b.get("type") == "tool_result"), "") or ""
                 m = BG_OUTPUT.search(text)
-                BG[task] = {"file": m.group(1) if m else None}
-                yield bg_event(task, parent=tid, state="running", started=round(at),
-                               name=getattr(self, "bash", {}).get(tid) or "Background command")
+                # Compaction can replay the launch *after* its completion notice. Keep
+                # the parent/name for the row without resurrecting the finished shell.
+                end = getattr(self, "shell_ends", {}).get(task)
+                if not end:
+                    path = tur.get("backgroundOutputPath")
+                    if not isinstance(path, str) or not path.endswith("/tasks/" + task + ".output"):
+                        path = None
+                    BG[task] = {"file": m.group(1) if m else path}
+                event = bg_event(task, parent=tid, state="running", started=round(at),
+                                 name=getattr(self, "bash", {}).get(tid) or "Background command")
+                if end:
+                    event.update(end)
+                    event.pop("started")  # replay time can be later than the end
+                yield event
             if tur.get("task_id") and str(tur.get("message", "")).startswith("Successfully stopped"):
                 task = str(tur["task_id"])
                 BG.pop(task, None)
-                yield bg_event(task, state="done", summary="stopped", ended=round(at))
+                yield self.shell_end(task, "stopped manually", at)
             for b in d["message"]["content"]:
                 if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id"):
                     self.results[b["tool_use_id"]] = {
@@ -1096,8 +1162,12 @@ class Claude:
                         self.blocked = {}
                     self.blocked[ev["key"]] = ev
                     yield {k: v for k, v in ev.items() if k != "key"}
-                yield from toolout(block.get("tool_use_id"), result_text(block.get("content")),
-                                   failed=bool(block.get("is_error")))
+                # Even a silent result finishes the foreground call. Background work
+                # has its own lifetime, tracked above by task id.
+                tid = block.get("tool_use_id")
+                if tid:
+                    yield from toolout(tid, result_text(block.get("content")), failed=bool(block.get("is_error"))) or [
+                        {"t": "toolout", "id": tid, "text": ""}]
                 yield from claude_tool_images(bid, block.get("content"))
             elif t == "tool_use" and block.get("name") == "AskUserQuestion" \
                     and isinstance((block.get("input") or {}).get("questions"), list):

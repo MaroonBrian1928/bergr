@@ -50,6 +50,16 @@ struct AppLookTests {
         }
     }
 
+    @Test @MainActor func defaultChatAccentContrast() {
+        for scheme in [ColorScheme.light, .dark] {
+            var environment = EnvironmentValues()
+            environment.colorScheme = scheme
+            let palette = ChatPalette.of(scheme)
+            #expect(Self.contrast(palette.onAccent, palette.accent, in: environment) >= 4.5)
+            #expect(Self.contrast(palette.accent, palette.background, in: environment) >= 4.5)
+        }
+    }
+
     /// WCAG contrast: text on the accent, and the accent and text as text on every gradient stop.
     @Test func lookColorsMeetContrast() throws {
         for look in AppLook.all {
@@ -70,9 +80,9 @@ struct AppLookTests {
         #expect(!LookAnnouncement.shouldShow(announced: false, hasMachines: false))
     }
 
-    static func contrast(_ a: Color, _ b: Color) -> Double {
+    static func contrast(_ a: Color, _ b: Color, in environment: EnvironmentValues = EnvironmentValues()) -> Double {
         func luminance(_ color: Color) -> Double {
-            let r = color.resolve(in: EnvironmentValues())
+            let r = color.resolve(in: environment)
             func channel(_ v: Float) -> Double {
                 let v = Double(v)
                 return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)

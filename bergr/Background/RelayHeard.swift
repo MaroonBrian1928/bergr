@@ -15,14 +15,15 @@ struct RelayHeard: Equatable, Sendable {
     }
 
     /// Reads the relay's `GET /v1/machines` answer. Ages use the relay's own clock.
-    nonisolated static func parse(_ data: Data) -> RelayHeard? {
+    /// Machine ids are opaque (m); `hosts` maps them back to Bergr's host ids.
+    nonisolated static func parse(_ data: Data, hosts: [String: String] = PushAlertKey.machines()) -> RelayHeard? {
         guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let now = (object["now"] as? NSNumber)?.doubleValue,
               let machines = object["machines"] as? [[String: Any]] else { return nil }
         var ages: [String: TimeInterval] = [:]
         for machine in machines {
             guard let id = machine["id"] as? String, let at = (machine["at"] as? NSNumber)?.doubleValue else { continue }
-            ages[id] = max(0, (now - at) / 1000)
+            ages[hosts[id] ?? id] = max(0, (now - at) / 1000)
         }
         return RelayHeard(ageByMachine: ages)
     }
@@ -57,12 +58,22 @@ struct RelayHeard: Equatable, Sendable {
 extension PushRegistration {
     /// What the relay last heard from this phone's machines; nil when push isn't set up, the relay
     /// is old (404) or unreachable.
-    nonisolated static func fetchHeard(secret: String) async -> RelayHeard? {
+    /// A 401 (the registration expired or was deleted) goes to the one recovery path.
+    nonisolated static func fetchHeard(
+        secret: String, isolated: Bool = debugFlag("bergr.demo"),
+        get: (URLRequest) async -> (Data, Int)? = { request in
+            guard let (data, response) = try? await URLSession.shared.data(for: request) else { return nil }
+            return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        },
+        rejected: @MainActor () async -> Void = { await PushRegistration.shared.registrationRejected() }
+    ) async -> RelayHeard? {
+        guard !isolated else { return nil }
         var request = URLRequest(url: relayURL.appending(path: "v1/machines"))
         request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 10
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        guard let (data, status) = await get(request) else { return nil }
+        if status == 401 { await rejected(); return nil }
+        guard status == 200 else { return nil }
         return RelayHeard.parse(data)
     }
 }

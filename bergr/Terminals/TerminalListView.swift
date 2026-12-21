@@ -6,12 +6,24 @@ import SwiftUI
 /// (what each is doing, with its status) or all terminals by space and tab.
 struct TerminalListView: View {
     @Environment(KeyLibrary.self) private var keys
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
+    private var usesTerminalButtons: Bool {
+        #if os(iOS)
+        DeviceName.isPhone && sizeClass == .compact && mode == .terminals
+        #else
+        false
+        #endif
+    }
     let session: HostSession
     @Binding var selection: String?
     /// For New Session (which can start on any machine); nil hides it.
     var sessions: SessionStore?
     @State private var newSession = false
-    @AppStorage("terminals.view") private var mode = Mode.agents
+    @AppStorage("terminals.view") private var savedMode = Mode.agents
+    @State private var demoMode = Mode.agents
+    private var mode: Mode { session.host.isDemo ? demoMode : savedMode }
     /// The rows each view had on screen, so switching back scrolls to where it was.
     @State private var visibleRows: [Mode: Set<String>] = [:]
     /// Set while a view is swapped in and scrolled back; rows coming and going then don't count.
@@ -27,7 +39,8 @@ struct TerminalListView: View {
     /// open (looking marks it read), instead of moving away under the selection.
     @State private var held: (address: String, state: AgentState)?
     /// Collapsed sections as "hostID|sectionID" lines, remembered across launches.
-    @AppStorage("terminals.collapsed") private var collapsed = ""
+    @AppStorage("terminals.collapsed") private var savedCollapsed = ""
+    @State private var demoCollapsed = ""
 
     enum Mode: String, CaseIterable, Identifiable {
         case agents, terminals
@@ -120,7 +133,18 @@ struct TerminalListView: View {
         let actions = TerminalActions(
             terminal: terminal, session: session, kill: { confirmKill = $0 }, remove: { remove($0) },
             addToHerdrApp: add, watch: { watch($0) }, mark: { mark($0, $1) })
-        return row.tag(terminal.address).modifier(actions)
+        return Group {
+            if usesTerminalButtons {
+                Button { selection = terminal.address } label: {
+                    row.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier(session.host.rowID(terminal.address))
+            } else {
+                row.tag(terminal.address)
+            }
+        }
+        .modifier(actions)
     }
 
     /// Live, on this machine, in no herdr-app space or pane, and not an agent's child
@@ -186,13 +210,14 @@ struct TerminalListView: View {
     /// Whether a section is open; collapsing is remembered per machine. A section that starts
     /// collapsed is remembered when opened instead (its key gets an "open:" prefix).
     private func expanded(_ section: String, initially open: Bool = true) -> Binding<Bool> {
+        let collapsed = session.host.isDemo ? $demoCollapsed : $savedCollapsed
         let key = "\(session.host.id.uuidString)|\(open ? "" : "open:")\(section)"
         return Binding(
-            get: { collapsed.split(separator: "\n").contains(Substring(key)) != open },
+            get: { collapsed.wrappedValue.split(separator: "\n").contains(Substring(key)) != open },
             set: { isOpen in
-                var keys = collapsed.split(separator: "\n").map(String.init).filter { $0 != key }
+                var keys = collapsed.wrappedValue.split(separator: "\n").map(String.init).filter { $0 != key }
                 if isOpen != open { keys.append(key) }
-                collapsed = keys.joined(separator: "\n")
+                collapsed.wrappedValue = keys.joined(separator: "\n")
             })
     }
 
@@ -264,7 +289,7 @@ struct TerminalListView: View {
                 }
         }
             .safeAreaInset(edge: .top, spacing: 0) {
-            Picker("View", selection: $mode) {
+            Picker("View", selection: session.host.isDemo ? $demoMode : $savedMode) {
                 ForEach(Mode.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
@@ -291,7 +316,7 @@ struct TerminalListView: View {
 
     private func list(_ shown: Mode, _ rows: Rows) -> some View {
         let finishedOpen = expanded("finished", initially: false)
-        return List(selection: $selection) {
+        return List(selection: usesTerminalButtons ? nil : $selection) {
             // Keep the last list visible while reconnecting, with a banner on top.
             if session.state != .connected {
                 ConnectionBanner(state: session.state, session: session)
@@ -307,7 +332,7 @@ struct TerminalListView: View {
                 ForEach(rows.groups) { group in
                     Section(isExpanded: expanded("status:\(group.state.rawValue)", initially: group.state != .idle)) {
                         ForEach(group.rows) { row in
-                            rowView(TerminalRow(
+                            rowView(TerminalRow(host: session.host,
                                 terminal: row.terminal, inSpace: true, style: .agent, space: row.space,
                                 agentState: group.state))
                                 .modifier(tracking(row.terminal.address, in: shown))
@@ -325,7 +350,7 @@ struct TerminalListView: View {
                 ForEach(rows.sections) { section in
                     Section(isExpanded: expanded(section.id)) {
                         ForEach(section.rows) { row in
-                            rowView(TerminalRow(
+                            rowView(TerminalRow(host: session.host,
                                 terminal: row.terminal, depth: row.depth, tab: row.tab, inSpace: true, style: .terminal))
                                 .modifier(tracking(row.terminal.address, in: shown))
                         }
@@ -346,7 +371,7 @@ struct TerminalListView: View {
                 if !rows.finished.isEmpty {
                     Section(isExpanded: finishedOpen) {
                         ForEach(rows.finished) { terminal in
-                            rowView(TerminalRow(terminal: terminal, style: .terminal))
+                            rowView(TerminalRow(host: session.host, terminal: terminal, style: .terminal))
                                 .modifier(tracking(terminal.address, in: shown))
                         }
                     } header: {
@@ -445,6 +470,7 @@ struct ConnectionBanner: View {
 }
 
 struct TerminalRow: View {
+    let host: Host
     let terminal: Terminal
     var depth = 0
     var tab: String?
@@ -526,7 +552,7 @@ struct TerminalRow: View {
                     .padding(.top, 6)
             }
         }
-        .accessibilityIdentifier(terminal.address)
+        .accessibilityIdentifier(host.rowID(terminal.address))
     }
 
     private var terminalRow: some View {
@@ -559,7 +585,7 @@ struct TerminalRow: View {
                 }
             }
         }
-        .accessibilityIdentifier(terminal.address)
+        .accessibilityIdentifier(host.rowID(terminal.address))
     }
 }
 
@@ -688,6 +714,7 @@ extension Terminal {
 
     /// Its name inside a space: without herdr-app's "space / tab" label, which the header already says.
     var nameInSpace: String {
+        if let task = labels[Terminal.taskLabel], !task.isEmpty { return task }
         if let name, !name.isEmpty { return name }
         if let title, !title.isEmpty { return title }
         if let foreground { return foreground.name }

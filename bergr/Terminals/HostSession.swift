@@ -23,7 +23,7 @@ final class HostSession {
         didSet {
             // A terminal that closed (an agent that ended) takes its alerts with it, so tapping
             // an old notification doesn't open a dead session.
-            guard let snapshot else { return }
+            guard !host.isDemo, let snapshot else { return }
             let live = Set(snapshot.terminals.map(\.address))
             if live != liveAddresses {
                 liveAddresses = live
@@ -704,8 +704,16 @@ enum SessionError: LocalizedError, Equatable {
 @Observable
 final class SessionStore {
     private var sessions: [UUID: HostSession] = [:]
+    let isolated: Bool
+    init(isolated: Bool = debugFlag("bergr.demo")) { self.isolated = isolated }
+
+    func canRecordDemo(hosts: HostStore) -> Bool {
+        isolated && hosts.isolated && !hosts.hosts.isEmpty && hosts.hosts.allSatisfy(\.isDemo)
+            && sessions.values.allSatisfy { $0.host.isDemo && hosts.hosts.contains($0.host) }
+    }
 
     func session(for host: Host) -> HostSession {
+        precondition(!isolated || host.isDemo, "Real host in demo session store")
         if let session = sessions[host.id], session.host == host { return session }
         sessions[host.id]?.stop()
         let session = HostSession(host: host)

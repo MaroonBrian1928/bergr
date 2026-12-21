@@ -7,32 +7,86 @@ struct PushRegistrationTests {
         #expect(PushRegistration.hex(Data([0x00, 0xAB, 0x0F, 0xFF])) == "00ab0fff")
     }
 
-    @Test func payloadCarriesRelaySecretNotToken() throws {
+    @Test func payloadIsTheV3HelperEntry() throws {
         let relay = URL(string: "https://relay.example")!
-        let data = PushRegistration.payload(token: "ab12", secret: "s3cret", enabled: true, relay: relay, name: "Phone")
+        let key = Data(repeating: 7, count: 64)
+        let data = PushRegistration.payload(installation: "inst", credential: "r.s", machine: "m1", key: key,
+                                            relay: relay, host: UUID(), prefs: NotificationPrefs(), drop: ["old"])
         let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(object["op"] as? String == "add")
+        #expect((object["drop"] as? [String])?.contains("old") == true)
         let device = try #require(object["device"] as? [String: Any])
-        #expect(device["token"] == nil)
-        #expect(device["secret"] as? String == "s3cret")
-        #expect(device["relay"] as? String == "https://relay.example")
-        #expect(device["id"] as? String == PushRegistration.deviceID(token: "ab12"))
-        #expect(device["name"] as? String == "Phone")
-        let removed = PushRegistration.payload(token: "ab12", secret: "s3cret", enabled: false, relay: relay, name: "Phone")
-        #expect((try JSONSerialization.jsonObject(with: removed) as? [String: Any])?["op"] as? String == "remove")
+        #expect(Set(device.keys) == ["id", "relay", "credential", "machine", "key", "errors", "alerts", "prefs"])
+        #expect(device["id"] as? String == "inst")
+        #expect(device["credential"] as? String == "r.s")
+        #expect(device["machine"] as? String == "m1")
+        #expect(device["key"] as? String == key.base64EncodedString())
+        // Never the phone's root or routing key, the token, the v2 secret or names.
+        for gone in ["secret", "token", "host_id", "name", "root", "routing"] { #expect(device[gone] == nil) }
+        let removed = PushRegistration.removal(installation: "inst")
+        let r = try #require(try JSONSerialization.jsonObject(with: removed) as? [String: Any])
+        #expect(r["op"] as? String == "remove")
+        #expect((r["device"] as? [String: Any])?.keys.sorted() == ["id"])
     }
 
-    @Test func payloadCarriesHostID() throws {
+    @Test func provisioningEntryHoldsNeitherRootNorRoutingKey() throws {
+        let store = MemorySecretStore()
+        let root = try #require(PushAlertKey.root(create: true, store: store))
+        let routing = try #require(PushAlertKey.routing(create: true, store: store))
+        let m = PushAlertKey.machineID(routing: routing, host: UUID(), generation: 1)
+        let key = PushAlertKey.machineKey(root: root, machine: m)
+        let text = String(decoding: PushRegistration.payload(installation: "i", credential: "c", machine: m, key: key), as: UTF8.self)
+        for secret in [root, routing] {
+            #expect(!text.contains(secret.base64EncodedString()))
+            #expect(!text.contains(secret.map { String(format: "%02x", $0) }.joined()))
+        }
+        #expect(!key.prefix(32).elementsEqual(root) && !key.suffix(32).elementsEqual(routing))
+    }
+
+    @Test func legacyDeviceIDIsStableAndHidesToken() {
+        #expect(PushRegistration.legacyDeviceID(token: "ab12") == PushRegistration.legacyDeviceID(token: "ab12"))
+        #expect(PushRegistration.legacyDeviceID(token: "ab12").count == 16)
+    }
+
+    @Test func tokenChangeQueuesDeletionOfTheOldCredential() async {
+        let store = MemorySecretStore()
         let host = UUID()
-        let data = PushRegistration.payload(token: "ab12", secret: "s", enabled: true, name: "Phone", key: nil, host: host)
-        let device = try #require((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["device"] as? [String: Any])
-        #expect(device["host_id"] as? String == host.uuidString)
+        PushCredentials.setAdmin(.init(credential: "route.old", relay: "https://relay.example", token: "aa"), store)
+        PushCredentials.setHelper(.init(generation: 3, credential: "h.c", machine: "m"), for: host, store)
+        #expect(PushCredentials.adopt(token: "aa", relay: "https://relay.example", store: store))
+        #expect(PushCredentials.pendingDeletes(store).isEmpty)
+        #expect(!PushCredentials.adopt(token: "bb", relay: "https://relay.example", store: store))
+        #expect(PushCredentials.pendingDeletes(store) == [.init(relay: "https://relay.example", credential: "route.old")])
+        #expect(PushCredentials.admin(store) == nil)
+        #expect(PushCredentials.helper(host, store) == .init(generation: 3))
+        // Kept until the relay confirms.
+        await PushRegistration.flushDeletes(store: store, send: { _ in nil })
+        #expect(PushCredentials.pendingDeletes(store).count == 1)
+        nonisolated(unsafe) var sent: URLRequest?
+        await PushRegistration.flushDeletes(store: store, send: { sent = $0; return 204 })
+        #expect(sent?.httpMethod == "DELETE")
+        #expect(sent?.url?.absoluteString == "https://relay.example/v1/register")
+        #expect(sent?.value(forHTTPHeaderField: "Authorization") == "Bearer route.old")
+        #expect(PushCredentials.pendingDeletes(store).isEmpty)
     }
 
-    @Test func deviceIDIsStableAndHidesToken() {
-        #expect(PushRegistration.deviceID(token: "ab12") == PushRegistration.deviceID(token: "ab12"))
-        #expect(PushRegistration.deviceID(token: "ab12").count == 16)
-        #expect(PushRegistration.deviceID(token: "ab12") != PushRegistration.deviceID(token: "ab13"))
+    @Test func v2LeftoversAreDeleted() throws {
+        let store = MemorySecretStore([PushAlertKey.legacyKeychainService: Data(count: 64)])
+        let defaults = try #require(UserDefaults(suiteName: "PushV2Cleanup.\(UUID())"))
+        let group = try #require(UserDefaults(suiteName: "PushV2CleanupGroup.\(UUID())"))
+        defaults.set(["token": "t", "secret": "s"], forKey: PushCredentials.legacySecretKey)
+        group.set(Data(count: 64), forKey: PushAlertKey.legacyDefaultsKey)
+        #expect(PushCredentials.migrateFromV2(store: store, defaults: defaults, group: group))
+        #expect(defaults.object(forKey: PushCredentials.legacySecretKey) == nil)
+        #expect(group.object(forKey: PushAlertKey.legacyDefaultsKey) == nil)
+        #expect(store.get(PushAlertKey.legacyKeychainService) == nil)
+        #expect(!PushCredentials.migrateFromV2(store: store, defaults: defaults, group: group))
+    }
+
+    @Test func installationIDIsRandomAndPersisted() throws {
+        let defaults = try #require(UserDefaults(suiteName: "PushInstallation.\(UUID())"))
+        let id = PushCredentials.installationID(defaults)
+        #expect(id.count == 32 && PushCredentials.installationID(defaults) == id)
     }
 
     @Test func commandEncodesScriptAndPayload() throws {
@@ -73,18 +127,6 @@ struct PushRegistrationTests {
         let args = try #require(Data(base64Encoded: String(parts[3])))
         let object = try #require(try JSONSerialization.jsonObject(with: args) as? [String: String])
         #expect(object == ["op": "install", "script": script])
-    }
-
-    @Test func payloadIncludesKeyOnlyWhenGiven() throws {
-        let relay = URL(string: "https://relay.example")!
-        let key = Data(repeating: 7, count: 64)
-        func device(_ key: Data?) throws -> [String: Any] {
-            let data = PushRegistration.payload(token: "ab12", secret: "s", enabled: true, relay: relay, name: "P", key: key)
-            let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-            return try #require(object["device"] as? [String: Any])
-        }
-        #expect(try device(key)["key"] as? String == key.base64EncodedString())
-        #expect(try device(nil)["key"] == nil)
     }
 
     @Test func unsupportedReasons() {

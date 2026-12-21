@@ -501,8 +501,34 @@ final class ChatFeed {
     @ObservationIgnored private var logBytes = 0
     @ObservationIgnored private var savedAt = Date.distantPast
     @ObservationIgnored private var replaying = false
-    /// Larger conversations aren't saved (a saved copy is read before anything shows).
-    private static let snapshotLimit = 6 << 20
+    /// A saved copy holds at most this much: a longer conversation keeps its newest part (the
+    /// first open shows the end; older messages come from the helper on scroll-up). Deleting the
+    /// copy instead made an hours-long chat open cold, read from scratch.
+    static let snapshotLimit = 6 << 20
+    /// Kept from the part cut off: the newest of each, so the tail still rebuilds the header.
+    private static let snapshotMeta: Set<String> = ["usage", "models", "commands", "transcript", "statusline", "cwd", "version"]
+
+    /// The reset line, the newest of each meta line from what's cut, then the newest lines that
+    /// fit in `limit` (not starting with a tool's output whose tool was cut).
+    nonisolated static func trimmedLog(_ lines: [Data], limit: Int) -> [Data] {
+        guard let first = lines.first, lines.reduce(0, { $0 + $1.count }) > limit else { return lines }
+        var start = lines.count, size = first.count
+        while start > 1, size + lines[start - 1].count <= limit * 7 / 8 {
+            start -= 1
+            size += lines[start].count
+        }
+        func type(_ line: Data) -> String? {
+            (try? JSONSerialization.jsonObject(with: line) as? [String: Any])?["t"] as? String
+        }
+        while start < lines.count, type(lines[start]) == "toolout" { start += 1 }
+        var meta: [String: Data] = [:], order: [String] = []
+        for line in lines[1..<start] {
+            guard let t = type(line), snapshotMeta.contains(t) else { continue }
+            if meta[t] == nil { order.append(t) }
+            meta[t] = line
+        }
+        return [first] + order.compactMap { meta[$0] } + lines[start...]
+    }
     /// Only what rebuilds the conversation: no pings, cursors or state that goes stale
     /// (questions waiting for an answer, the queue), which the helper sends again anyway.
     private static let snapshotTypes: Set<String> = ["msg", "tool", "toolout", "plan", "image", "usage", "models",
@@ -514,6 +540,10 @@ final class ChatFeed {
             log = [raw]; logBytes = raw.count
         } else if !log.isEmpty, Self.snapshotTypes.contains(parsed.type), raw.count < 512 << 10 {
             log.append(raw); logBytes += raw.count
+            if logBytes > 2 * Self.snapshotLimit {
+                log = Self.trimmedLog(log, limit: Self.snapshotLimit)
+                logBytes = log.reduce(0) { $0 + $1.count }
+            }
         }
     }
 
@@ -524,16 +554,17 @@ final class ChatFeed {
     }
 
     /// Saves the log with the cursor it reaches, at most every few seconds.
-    private func saveSnapshot() {
+    @discardableResult
+    func saveSnapshot(now: Bool = false) -> Task<Void, Never>? {
         guard !replaying, let key = snapshotKey, let url = Self.snapshotURL(key), let cursor,
-              !log.isEmpty, Date.now.timeIntervalSince(savedAt) >= 3 else { return }
+              !log.isEmpty, now || Date.now.timeIntervalSince(savedAt) >= 3 else { return nil }
         savedAt = .now
         let lines = log
         let tooBig = logBytes > Self.snapshotLimit
         let head = (try? JSONSerialization.data(withJSONObject: ["session": cursor.session, "offset": cursor.offset])) ?? Data()
-        Task.detached(priority: .utility) {
+        return Task.detached(priority: .utility) {
             let fm = FileManager.default
-            if tooBig { try? fm.removeItem(at: url); return }
+            let lines = tooBig ? Self.trimmedLog(lines, limit: Self.snapshotLimit) : lines
             try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             var data = Data(capacity: lines.reduce(head.count + 1) { $0 + $1.count + 1 })
             data.append(head); data.append(0x0A)
@@ -570,6 +601,15 @@ final class ChatFeed {
     }
 
     typealias Cursor = ChatHelperLaunch.Cursor
+
+    /// Raw helper lines, as `read` handles them (tests).
+    func ingest(lines: [Data]) async {
+        var saw = false
+        for line in lines {
+            guard let parsed = ChatEvent.parse(line: line) else { continue }
+            try? await handle(parsed, sawConversation: &saw) {}
+        }
+    }
 
     @ObservationIgnored private var lastHeard = Date.now
     @ObservationIgnored private var ready = false
@@ -653,6 +693,7 @@ final class ChatFeed {
                 revealStart = [:]
                 if !rereading {
                     toolOutput = [:]
+                    toolFailed = []
                     subagentMap = [:]
                     usage = nil
                 }
@@ -693,9 +734,17 @@ final class ChatFeed {
                     // Read again after coming back: what's new since the chat was last on
                     // screen arrives like live messages (the agent's replies write
                     // themselves out; the list animates them in), what's unchanged stays still.
-                    if !items.isEmpty {
-                        let shown = Set(items.map(\.id))
-                        for item in building where !shown.contains(item.id) {
+                    // Only a few new rows at the end count as arrivals: a re-read that differs
+                    // more (a reset from a new helper, a cut saved copy) swaps in still, in one
+                    // step, instead of fading and writing out the whole conversation again.
+                    let shown = Set(items.map(\.id))
+                    let fresh = building.filter { !shown.contains($0.id) }
+                    let lastShown = building.lastIndex { shown.contains($0.id) } ?? -1
+                    let appended = fresh.count <= 3 && fresh.allSatisfy { item in
+                        (building.firstIndex { $0.id == item.id } ?? 0) > lastShown
+                    }
+                    if !items.isEmpty, appended {
+                        for item in fresh {
                             arrivedAt[item.id] = .now
                             if case .assistant = item.kind { markReveal(item.id) }
                         }
@@ -724,6 +773,9 @@ final class ChatFeed {
 
     /// The demo agent is answering: the chat shows it working.
     var demoWorking = false
+    @ObservationIgnored var demoReply: Task<Void, Never>?
+    @ObservationIgnored var demoAddress = ""
+    @ObservationIgnored var awaitingDemoDeployment = false
 
     /// Ready-made items, for the design preview and tests.
     func loadItems(_ items: [Item]) {
@@ -783,7 +835,13 @@ final class ChatFeed {
             (event[key] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) }
         }
         // An update may carry only what changed (a background shell's output): the rest stays.
-        let state = (event["state"] as? String).flatMap(SubagentInfo.State.init(rawValue:)) ?? old?.state ?? .running
+        var state = (event["state"] as? String).flatMap(SubagentInfo.State.init(rawValue:)) ?? old?.state ?? .running
+        // Older cached Claude transcripts can replay a shell launch after its end.
+        var started = date("started") ?? old?.started
+        if let old, old.isShell, old.state == .done || old.state == .failed, state == .running {
+            state = old.state
+            started = old.started
+        }
         let next = SubagentInfo(
             id: id, parent: event["parent"] as? String ?? old?.parent,
             name: event["name"] as? String ?? old?.name ?? "Sub-agent",
@@ -792,7 +850,7 @@ final class ChatFeed {
             steps: (event["steps"] as? NSNumber)?.intValue ?? old?.steps ?? 0,
             summary: event["summary"] as? String ?? old?.summary ?? "",
             order: old?.order ?? subagentCount,
-            started: date("started") ?? old?.started, ended: state == .running ? nil : (date("ended") ?? old?.ended),
+            started: started, ended: state == .running ? nil : (date("ended") ?? old?.ended),
             output: event["output"] as? String ?? old?.output ?? "")
         if old == nil { subagentCount += 1 }
         if next != old { subagentMap[id] = next }

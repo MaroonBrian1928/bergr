@@ -321,13 +321,16 @@ struct ChatPalette {
     }
     /// Bergr's gold, from the app icon: the logo's own gold in dark mode, a deeper one in light
     /// mode so text and thin strokes stay readable on the cream background. A look can bring its own.
-    var accent: Color { accentOverride ?? Color("AccentColor") }
+    var accent: Color {
+        if let accentOverride { return accentOverride }
+        // The app tint is too bright behind small white answer text on light backgrounds.
+        #if os(iOS)
+        if style == .light { return Color(red: 150 / 255, green: 98 / 255, blue: 8 / 255) }
+        #endif
+        return Color("AccentColor")
+    }
     /// Text and icons on an accent fill: the icon's dark navy on the bright gold, white on the deeper one.
     var onAccent: Color { onAccentOverride ?? Color("OnAccentColor") }
-    /// Text on a picked answer's accent fill: white as always, or a look's own on-accent color
-    /// (white on a light accent like Miami's peach would be unreadable).
-    var onAccentFill: Color { onAccentOverride ?? .white }
-
     /// `look` only counts when it is for this scheme.
     static func of(_ scheme: ColorScheme, look: LookStyle? = nil) -> ChatPalette {
         if let look, look.isDark == (scheme == .dark) { return of(style: .look(look.lookID, dark: look.isDark)) }

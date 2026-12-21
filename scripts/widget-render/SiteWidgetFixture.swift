@@ -9,7 +9,7 @@ enum SiteWidgetFixture {
               needsYou: true, host: "b", address: "t12"),
         .init(kind: "claude", title: "Run the database migration?", status: "Add order totals endpoint", machine: "studio",
               needsYou: true, host: "s", address: "t3"),
-        .init(kind: "codex", title: "Upgrade Postgres to 18", status: "Running pg_upgrade checks", machine: "buildbox",
+        .init(kind: "codex", title: "Upgrade Database to 18", status: "Running db-upgrade checks", machine: "buildbox",
               needsYou: false, host: "b", address: "t11"),
     ]
     static let liveActivity = BergrActivityAttributes.ContentState(needsYou: 2, working: 1, done: 1, rows: rows)
@@ -18,14 +18,14 @@ enum SiteWidgetFixture {
               lastLine: "Where should product images be cached?", host: "b", address: "t12"),
         .init(state: "needsYou", name: "Add order totals endpoint", machine: "studio",
               lastLine: "Run the database migration?", host: "s", address: "t3"),
-        .init(state: "working", name: "Upgrade Postgres to 18", machine: "buildbox",
-              lastLine: "Running pg_upgrade checks", host: "b", address: "t11"),
+        .init(state: "working", name: "Upgrade Database to 18", machine: "buildbox",
+              lastLine: "Running db-upgrade checks", host: "b", address: "t11"),
         .init(state: "done", name: "Add a dark mode toggle", machine: "studio",
               lastLine: "Dark mode toggle is ready; tests pass", host: "s", address: "t1"),
     ])
     static let usage = UsageSnapshot(windows: [
         .init(title: "Claude session", percent: 62, detail: "Limit at 3:10 PM"),
         .init(title: "Claude weekly", percent: 41, detail: "Resets Thu 9:00 AM"),
-        .init(title: "Codex weekly", percent: 18, detail: ""),
+        .init(title: "Codex session", percent: 18, detail: ""),
     ], updated: .now)
 }

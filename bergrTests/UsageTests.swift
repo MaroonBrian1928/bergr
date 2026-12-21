@@ -68,6 +68,20 @@ struct UsageTests {
 
     // MARK: 80% alerts
 
+    @Test func simulatedReadingsCannotTriggerOrSuppressRealAlerts() {
+        var high = usage(session: window(95, resetA))
+        high.used = 195_000
+        let real = reading("a/t1", machine: "studio", usage: high)
+        var demo = reading("b/t1", machine: "studio", usage: high)
+        demo.hostKey = "demo:b"
+        let tracker = UsageAlertTracker(defaults: nil)
+        let context = ContextAlertTracker()
+        #expect(evaluate(tracker, [demo]).isEmpty)
+        #expect(context.alerts(for: [demo]).isEmpty)
+        #expect(evaluate(tracker, [demo, real]).count == 1)
+        #expect(context.alerts(for: [demo, real]).map(\.id) == [real.id])
+    }
+
     @Test func crossingFiresOnceAndAgainAfterReset() {
         let tracker = UsageAlertTracker(defaults: nil)
         let before = [reading("a/t1", machine: "Mac", usage: usage(weekly: window(79, resetB)))]

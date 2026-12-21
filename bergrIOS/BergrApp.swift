@@ -1,5 +1,5 @@
-import Foundation
 // Modified for Bergr, 2026, from Hirte (Apache-2.0). See the git history for all changes.
+import Foundation
 import HerdrKit
 import SwiftUI
 import UserNotifications
@@ -17,6 +17,7 @@ struct BergrApp: App {
         // EPIPE, which the code handles as a dropped line, not kill the app with SIGPIPE.
         signal(SIGPIPE, SIG_IGN)
         UNUserNotificationCenter.current().delegate = notificationDelegate
+        guard !debugFlag("bergr.demo") else { return }
         AnswerCategory.register()
         AnswerNotifications.install()
         Store.shared.start()
@@ -24,7 +25,7 @@ struct BergrApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            RootView(store: hosts)
                 .environment(hosts)
                 .environment(keys)
                 // On the window, not with .preferredColorScheme: that leaves open sheets in the old
@@ -37,9 +38,7 @@ struct BergrApp: App {
                     }
                 }
                 .modifier(ShakeToDiagnosticsModifier())
-                #if DEBUG
-                .task { ScreenRecording.startIfRequested() }
-                #endif
+                .modifier(PrivacyCover())
         }
     }
 }

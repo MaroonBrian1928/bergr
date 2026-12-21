@@ -152,7 +152,8 @@ extension FileLoader {
         if [ ! -f "$f" ]; then echo "\(notFoundMarker) $(id -un)@$(hostname -s) $f"; exit 0; fi; \
         n=$(wc -c < "$f" | tr -d ' '); if [ "$n" -gt \(imageCap) ]; then echo \(tooBigMarker); exit 0; fi; \
         m=$(head -c 12 "$f" | od -An -tx1 | tr -d ' \\n'); \
-        case "$m" in 89504e47*|ffd8ff*|47494638*|52494646????????57454250|????????66747970*) ;; \
+        case "$m" in 89504e47*|ffd8ff*|47494638*|52494646????????57454250) ;; \
+        ????????66747970*) case "$m" in \(heicPattern)) ;; *) echo \(notImageMarker); exit 0;; esac;; \
         *) echo \(notImageMarker); exit 0;; esac; \
         echo \(okMarker); base64 < "$f"
         """
@@ -195,8 +196,147 @@ extension FileLoader {
             guard lines.count == 2,
                   let data = Data(base64Encoded: String(lines[1]), options: .ignoreUnknownCharacters),
                   !data.isEmpty, data.count <= imageCap else { return .failed("The image didn't come through.") }
+            if isFtyp(data), !isHEIC(data) { return .notImage }
             return .image(data)
         default: return .failed(output.isEmpty ? "The machine sent nothing back." : String(output.prefix(120)))
         }
+    }
+}
+
+// MARK: Brands of ISO media files
+
+extension FileLoader {
+    /// HEIF/HEIC brands; any other `ftyp` file (mp4, mov, m4v) is a video, not an image.
+    static let heicBrands = ["heic", "heix", "hevc", "heim", "heis", "mif1", "msf1"]
+
+    /// Shell `case` pattern for the first 12 bytes in hex: `ftyp` then a HEIC brand.
+    static var heicPattern: String {
+        heicBrands.map { "????????66747970" + Data($0.utf8).map { String(format: "%02x", $0) }.joined() + "*" }
+            .joined(separator: "|")
+    }
+
+    static func isFtyp(_ header: Data) -> Bool {
+        header.count >= 12 && Array(header.prefix(12))[4..<8] == Array("ftyp".utf8)[...]
+    }
+
+    static func isHEIC(_ header: Data) -> Bool {
+        guard isFtyp(header) else { return false }
+        let brand = String(decoding: Array(header.prefix(12))[8..<12], as: UTF8.self)
+        return heicBrands.contains(brand)
+    }
+}
+
+// MARK: Videos named in a message
+
+/// Like images: the path goes as a quoted argument, only ISO media files (`ftyp` at byte 4) up to
+/// `videoCap` are read; the bytes land in a file in Caches for AVKit to play.
+extension FileLoader {
+    static let videoCap = 100 * 1_048_576
+    static let notVideoMarker = "BERGR:notvideo"
+    static let videoExtensions: Set<String> = ["mp4", "mov", "m4v"]
+
+    enum VideoResult: Equatable, Sendable {
+        case video(URL)
+        case notFound, tooBig, notVideo
+        case notFoundAt(String)
+        case failed(String)
+    }
+
+    static func isVideo(_ name: String) -> Bool {
+        videoExtensions.contains((name as NSString).pathExtension.lowercased())
+    }
+
+    /// Absolute or home-relative paths ending in a video extension, in order, at most four.
+    static func videoPaths(in text: String) -> [String] {
+        var out: [String] = []
+        for match in text.matches(of: /(?:~\/|\/)[^\s`'"()<>\[\]]+\.(?i:mp4|mov|m4v)\b/) {
+            if match.range.lowerBound > text.startIndex {
+                let before = text[text.index(before: match.range.lowerBound)]
+                guard before.isWhitespace || "`'\"(<[".contains(before) else { continue }
+            }
+            let path = String(match.output)
+            if !out.contains(path) { out.append(path) }
+            if out.count == 4 { break }
+        }
+        return out
+    }
+
+    static func posixVideoCommand(_ path: String) -> String {
+        let script = """
+        f=$1; case "$f" in "~/"*) f="$HOME/${f#"~/"}";; esac; \
+        if [ ! -f "$f" ]; then echo "\(notFoundMarker) $(id -un)@$(hostname -s) $f"; exit 0; fi; \
+        n=$(wc -c < "$f" | tr -d ' '); if [ "$n" -gt \(videoCap) ]; then echo \(tooBigMarker); exit 0; fi; \
+        m=$(head -c 8 "$f" | od -An -tx1 | tr -d ' \\n'); \
+        case "$m" in ????????66747970) ;; *) echo \(notVideoMarker); exit 0;; esac; \
+        echo \(okMarker); base64 < "$f"
+        """
+        return "sh -c \(quote(script)) sh \(quote(path))"
+    }
+
+    func loadVideo(_ path: String) async -> VideoResult {
+        guard !windows else { return .failed("Videos from Windows machines aren't shown yet.") }
+        let output: String
+        do { output = try await run(Self.posixVideoCommand(path)) } catch { return .failed(error.localizedDescription) }
+        return await Self.saveVideo(output, ext: (path as NSString).pathExtension)
+    }
+
+    /// What the helper said, with the bytes still encoded (`.video` carries no URL yet).
+    enum VideoAnswer: Equatable, Sendable { case ok(Data), other(VideoResult) }
+
+    static func parseVideo(_ output: String) -> VideoAnswer {
+        let lines = output.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        switch lines.first.map({ $0.trimmingCharacters(in: .whitespaces) }) ?? "" {
+        case let first where first.hasPrefix(notFoundMarker + " "):
+            return .other(.notFoundAt(String(first.dropFirst(notFoundMarker.count + 1))))
+        case notFoundMarker: return .other(.notFound)
+        case tooBigMarker: return .other(.tooBig)
+        case notVideoMarker: return .other(.notVideo)
+        case okMarker:
+            guard lines.count == 2,
+                  let data = Data(base64Encoded: String(lines[1]), options: .ignoreUnknownCharacters),
+                  !data.isEmpty, data.count <= videoCap else { return .other(.failed("The video didn't come through.")) }
+            guard isFtyp(data) else { return .other(.notVideo) }
+            return .ok(data)
+        default: return .other(.failed(output.isEmpty ? "The machine sent nothing back." : String(output.prefix(120))))
+        }
+    }
+
+    static var videoDirectory: URL {
+        URL.cachesDirectory.appending(path: "bergr-videos", directoryHint: .isDirectory)
+    }
+
+    @concurrent static func saveVideo(_ output: String, ext: String) async -> VideoResult {
+        switch parseVideo(output) {
+        case .other(let result): return result
+        case .ok(let data):
+            let fm = FileManager.default
+            let dir = videoDirectory
+            do {
+                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                // Old ones (a view that never disappeared, a crash) go when a new one comes.
+                let old = Date().addingTimeInterval(-3600)
+                for f in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] {
+                    if let d = try? f.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, d < old {
+                        try? fm.removeItem(at: f)
+                    }
+                }
+                var url = dir.appending(path: UUID().uuidString + "." + (ext.isEmpty ? "mp4" : ext.lowercased()))
+                #if os(iOS)
+                try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+                #else
+                try data.write(to: url, options: .atomic)
+                #endif
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try? url.setResourceValues(values)
+                return .video(url)
+            } catch {
+                return .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    static func discardVideo(_ url: URL) {
+        try? FileManager.default.removeItem(at: url)
     }
 }

@@ -31,6 +31,7 @@ struct HostConnector {
 
     static func live(host: Host, knownHosts: any KnownHostsStore) -> HostConnector {
         HostConnector { context in
+            guard host.isDemo || !debugFlag("bergr.demo") else { throw CancellationError() }
             if host.isLocal {
                 context.progress("Starting herdr-core…")
                 let client = try await LocalCore.connect(session: host.session)
@@ -43,7 +44,8 @@ struct HostConnector {
                 context.progress("Starting the demo…")
                 let machine = host.demoMachine ?? .studio
                 let client = try await HerdrClient.connectDemo(machine: machine)
-                DemoChat.seed(machine: host.name)
+                guard !Task.isCancelled else { await client.close(); throw CancellationError() }
+                DemoChat.seed(machine: host.historyID)
                 // Each demo machine is its own core: the same name would read as one machine added twice.
                 return HostConnection(
                     client: client, ssh: nil, coreName: "Demo \(machine.name)", coreVersion: await client.hello?.version,

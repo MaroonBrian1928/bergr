@@ -112,6 +112,43 @@ final class DemoShotsTests: XCTestCase {
         shot(app, "06b-usage-more")
     }
 
+    @MainActor
+    func testApprovalWithKeyboardAndLargeText() throws {
+        let app = launch(["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityL"])
+        XCTAssertTrue(row(app, "t3").waitForExistence(timeout: 15))
+        row(app, "t3").tap()
+        let yes = app.buttons["answer-demo-studio/t3-1"].firstMatch
+        XCTAssertTrue(yes.waitForExistence(timeout: 10))
+        pause(1)
+        for number in 1...3 {
+            let button = app.buttons["answer-demo-studio/t3-\(number)"].firstMatch
+            XCTAssertTrue(button.isHittable)
+            XCTAssertTrue(app.frame.contains(button.frame))
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+        }
+        shot(app, "03-large-approval")
+        yes.tap()
+        let field = replyField(app)
+        XCTAssertTrue(field.waitForExistence(timeout: 2))
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 2), "Enable the software keyboard in Simulator")
+        let warning = text(app, "This deletes the table and its contents")
+        XCTAssertTrue(warning.waitForExistence(timeout: 15))
+        pause(1)
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        XCTAssertTrue(warning.isHittable)
+        XCTAssertTrue(yes.isHittable)
+        let keep = app.buttons["answer-demo-studio/t3-2"].firstMatch
+        XCTAssertTrue(keep.isHittable)
+        XCTAssertTrue(keep.label.contains("Keep table"))
+        yes.tap()
+        XCTAssertTrue(text(app, "Confirm drop table").waitForExistence(timeout: 3))
+        XCTAssertTrue(warning.isHittable)
+        shot(app, "04-large-confirmation")
+        keep.tap()
+        XCTAssertTrue(text(app, "live on dev either way").waitForExistence(timeout: 10))
+    }
+
     /// Frames 3 and 4: the permission prompt as a card, then (after Yes) the dangerous one with
     /// its explanation.
     @MainActor
@@ -119,9 +156,9 @@ final class DemoShotsTests: XCTestCase {
         let app = launch()
         XCTAssertTrue(row(app, "t3").waitForExistence(timeout: 15))
         row(app, "t3").tap()
-        let yes = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Yes' AND NOT label CONTAINS 'ask'")).firstMatch
+        let yes = app.buttons["answer-demo-studio/t3-1"].firstMatch
         XCTAssertTrue(yes.waitForExistence(timeout: 10), "the answer card shows")
-        XCTAssertTrue(text(app, "npm run migrate -- --name add_order_totals").exists, "with the command")
+        XCTAssertTrue(text(app, "./migrate --name add_order_totals").exists, "with the command")
         XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS \"don't ask again\"")).firstMatch.exists)
         pause(1.5)
         shot(app, "03-answer-card")
@@ -138,7 +175,7 @@ final class DemoShotsTests: XCTestCase {
 
         // The question card on its own: an empty reply field (no attachment in this launch).
         row(app, "t12").tap()
-        XCTAssertTrue(text(app, "In Redis").waitForExistence(timeout: 10), "the question card")
+        XCTAssertTrue(text(app, "Shared cache").waitForExistence(timeout: 10), "the question card")
         pause(1.5)
         shot(app, "07q-question-card")
     }
@@ -157,7 +194,7 @@ final class DemoShotsTests: XCTestCase {
         back(app)
 
         row(app, "t12").tap()
-        XCTAssertTrue(text(app, "In Redis").waitForExistence(timeout: 10), "the question card")
+        XCTAssertTrue(text(app, "Shared cache").waitForExistence(timeout: 10), "the question card")
         XCTAssertTrue(text(app, "Answers: Where should").waitForExistence(timeout: 5), "the reply answers it")
         pause(1.5)
         shot(app, "07a-codex-question")
@@ -165,7 +202,7 @@ final class DemoShotsTests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         dismissKeyboardHint(app)
-        field.typeText("Use Redis, like in this sketch")
+        field.typeText("Use the shared cache, like in this sketch")
         pause(1)
         shot(app, "07-codex-reply")
         back(app)
@@ -178,9 +215,9 @@ final class DemoShotsTests: XCTestCase {
         back(app)
 
         // By now the working agent has finished.
-        XCTAssertTrue(app.staticTexts["Upgraded Postgres to 18"].waitForExistence(timeout: 45), "the run ends")
+        XCTAssertTrue(app.staticTexts["Upgraded Database to 18"].waitForExistence(timeout: 45), "the run ends")
         row(app, "t11").tap()
-        XCTAssertTrue(text(app, "Postgres 18.1").waitForExistence(timeout: 10))
+        XCTAssertTrue(text(app, "Database 18.1").waitForExistence(timeout: 10))
         pause(1.5)
         shot(app, "10b-codex-finished")
     }
@@ -236,7 +273,7 @@ final class DemoShotsTests: XCTestCase {
     // MARK: Helpers
 
     private func row(_ app: XCUIApplication, _ address: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: address).firstMatch
+        app.descendants(matching: .any).matching(identifier: demoRowID(address)).firstMatch
     }
 
     private func text(_ app: XCUIApplication, _ part: String) -> XCUIElement {

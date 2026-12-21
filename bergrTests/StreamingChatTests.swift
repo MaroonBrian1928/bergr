@@ -47,6 +47,24 @@ struct StreamingChatTests {
     private func tool(_ id: String) -> ChatFeed.Item { .init(id: id, kind: .tool(name: "Bash", summary: "ls")) }
     private func said(_ id: String) -> ChatFeed.Item { .init(id: id, kind: .assistant(text: "hi", blocks: [])) }
 
+    @Test func silentBashResultEndsLiveRunEvenWhileAgentWorks() {
+        let feed = ChatFeed()
+        feed.loadItems([tool("bash")])
+        #expect(LiveRun.id(items: feed.items, working: true, output: feed.toolOutput) == "tools-bash")
+        feed.applyDemo(["t": "toolout", "id": "bash", "text": ""])
+        #expect(LiveRun.id(items: feed.items, working: true, output: feed.toolOutput) == nil)
+    }
+
+    @Test func cachedShellLaunchCannotUndoEarlierCompletion() {
+        let feed = ChatFeed()
+        feed.applySubagent(["kind": "shell", "id": "bg-b1", "state": "done", "ended": 10])
+        feed.applySubagent(["kind": "shell", "id": "bg-b1", "state": "running",
+                            "parent": "bash", "name": "build", "started": 20])
+        #expect(feed.subagents.first?.state == .done)
+        #expect(feed.subagents.first?.parent == "bash")
+        #expect(feed.subagents.first?.ended == Date(timeIntervalSince1970: 10))
+    }
+
     @Test func liveRunIsTheTrailingOneWhileWorking() {
         let items = [said("a"), tool("t1"), tool("t2")]
         #expect(LiveRun.id(items: items, working: true) == "tools-t1")

@@ -161,7 +161,7 @@ struct AgentsView: View {
         // `-bergr.demoAway YES` (screenshots): the card as after half an hour away, once the demo's
         // agents are listed.
         .task {
-            guard UserDefaults.standard.bool(forKey: "bergr.demoAway") else { return }
+            guard debugFlag("bergr.demoAway") else { return }
             for _ in 0..<40 where awayCandidates.count < 5 { try? await Task.sleep(for: .milliseconds(250)) }
             digest.build(since: .now.addingTimeInterval(-30 * 60), candidates: awayCandidates.filter(\.host.isDemo))
         }
@@ -197,9 +197,10 @@ struct AgentsView: View {
         return hosts.hosts.filter { !hidden.keys.contains($0.id) }.map { host in
             let session = sessions.session(for: host)
             let hiddenNames = LinkedMachines.hidden(hiddenLinked)
-            let live = session.terminals.filter(\.isLive).filter {
+            // Helpers an agent started show under it (see `row`), not on their own.
+            let live = TerminalFamilies.split(session.terminals.filter(\.isLive).filter {
                 LinkedMachines.shows($0.address, showLinked: showLinked, hidden: hiddenNames)
-            }
+            }).top
             let ordered = AgentsOrdering.ordered(live)
             return MachineLists(
                 host: host, session: session, ordered: ordered,
@@ -429,6 +430,12 @@ struct AgentsView: View {
                     Pasteboard.copy(terminal.address)
                 }
             }
+        let helpers = session.terminals.filter { $0.isLive && $0.parent == terminal.address && $0.address != terminal.address }
+        if !helpers.isEmpty {
+            HelperRows(helpers: helpers) { open(host.id, $0.address) }
+                .listRowSeparator(.hidden, edges: .top)
+                .selectionDisabled()
+        }
     }
 
     struct LinkedGroup { let name: String; let state: String?; let terminals: [Terminal] }
@@ -459,6 +466,61 @@ struct AgentsView: View {
         for host in hosts.hosts {
             let session = sessions.session(for: host)
             if !session.isActive { session.start(keys: keys) }
+        }
+    }
+}
+
+/// The live terminals an agent started, indented under its row: name, status, elapsed.
+struct HelperRows: View {
+    let helpers: [Terminal]
+    let open: (Terminal) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(TerminalFamilies.note(helpers.count))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            ForEach(helpers) { helper in
+                Button { open(helper) } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.turn.down.right").font(.caption).foregroundStyle(.tertiary)
+                        Text(AgentsOrdering.title(helper)).font(.subheadline).lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(HelperRows.status(helper)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        TimelineView(.periodic(from: .now, by: 30)) { context in
+                            Text(HelperRows.elapsed(since: helper.createdMs, now: context.date))
+                                .font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+                        }
+                    }
+                    .frame(minHeight: 32)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("helper-" + helper.address)
+            }
+        }
+        .padding(.leading, 28)
+    }
+
+    /// Compact, like the agent rows: "45s", "30m", "2h", "3d".
+    static func elapsed(since createdMs: UInt64, now: Date) -> String {
+        let s = max(0, Int(now.timeIntervalSince1970 - Double(createdMs) / 1000))
+        switch s {
+        case ..<60: return "\(s)s"
+        case ..<3600: return "\(s / 60)m"
+        case ..<86400: return "\(s / 3600)h"
+        default: return "\(s / 86400)d"
+        }
+    }
+
+    static func status(_ t: Terminal) -> String {
+        switch t.agentState {
+        case .needsYou: "Needs you"
+        case .error: "Error"
+        case .working: "Working"
+        case .done: "Done"
+        case .idle: "Idle"
+        case nil: "Running"
         }
     }
 }
@@ -543,10 +605,17 @@ private struct SubagentRow: View {
                 Text("Sending \(sending)…").font(.caption).foregroundStyle(.secondary)
             } else {
                 ForEach(Array(inlineOptions.enumerated()), id: \.offset) { index, label in
-                    Button(label) { answer(index) }
+                    let question = terminal.status?.title ?? terminal.status?.msg ?? "request"
+                    let action = label == "Yes" ? "Approve" : "Decline"
+                    // Small to look at, but a full 44-point target to tap: the invisible padding
+                    // around the pill takes the touch.
+                    Button { answer(index) } label: { Text(label).frame(minWidth: 36) }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .accessibilityIdentifier("inline-\(label.lowercased())-\(terminal.address)")
+                        .padding(.vertical, DeviceName.isPhone ? 6 : 0)
+                        .contentShape(Rectangle())
+                        .accessibilityLabel("\(action) \(question) on \(session.host.name)")
+                        .accessibilityIdentifier("inline-\(label.lowercased())-\(session.host.rowID(terminal.address))")
                 }
             }
         }
@@ -563,11 +632,11 @@ private struct SubagentRow: View {
     }
 
     private var rowContent: some View {
-        AgentRow(terminal: terminal, subagents: session.runningSubagents(address: terminal.address),
+        AgentRow(host: session.host, terminal: terminal, subagents: session.runningSubagents(address: terminal.address),
                  shells: session.runningShells(address: terminal.address),
                  doing: terminal.agentState == .working ? activity.line(host: session.host.id, address: terminal.address) : nil,
                  machine: machine,
-                 unsent: ReplyDrafts.hasUnsent(for: "\(session.host.id.uuidString)|\(terminal.address)"),
+                 unsent: !session.host.isDemo && ReplyDrafts.hasUnsent(for: "\(session.host.id.uuidString)|\(terminal.address)"),
                  branch: terminal.isLive && terminal.isAgent ? BranchInfoStore.shared.info(host: session.host.id, cwd: cwd) : nil)
             // At most one ask per folder a minute (the store skips fresh answers); a turn ending forces one.
             .task(id: cwd) {

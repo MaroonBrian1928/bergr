@@ -69,21 +69,33 @@ enum Worktrees {
     private static let posixPath = "export PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; "
 
     static func shellQuote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
-    private static func winQuote(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "") + "\"" }
 
-    private static func cmd(_ inner: String) -> String { "cmd /d /s /c \"\(inner)\"" }
+    /// A fixed PowerShell script run with -EncodedCommand; `values` (paths, branch) travel only as
+    /// base64 data, decoded into `$a`, so no path is ever parsed as shell syntax.
+    static func powershell(_ script: String, values: [String]) -> String {
+        let data = values.map { "'" + Data($0.utf8).base64EncodedString() + "'" }.joined(separator: ",")
+        let full = "$ProgressPreference='SilentlyContinue';[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+            + "$a=@(@(\(data))|ForEach-Object{[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_))});"
+            + script
+        let utf16 = full.utf16.flatMap { [UInt8($0 & 0xff), UInt8($0 >> 8)] }
+        return "powershell -NoProfile -NonInteractive -EncodedCommand " + Data(utf16).base64EncodedString()
+    }
+
+    private static func gitPS(_ args: String, ok: Bool) -> String {
+        "& git " + args + " 2>&1 | ForEach-Object { \"$_\" }" + (ok ? "; if ($LASTEXITCODE -eq 0) { '\(okMarker)' }" : "")
+    }
 
     /// Prints each of `paths` that exists.
     static func existsCommand(paths: [String], windows isWindows: Bool) -> String {
         if isWindows {
-            return cmd(paths.map { "if exist \(winQuote($0)) echo \($0)" }.joined(separator: " & "))
+            return powershell("foreach ($p in $a) { if (Test-Path -LiteralPath $p) { $p } }", values: paths)
         }
         return "for p in \(paths.map(shellQuote).joined(separator: " ")); do [ -e \"$p\" ] && printf '%s\\n' \"$p\"; done; true"
     }
 
     static func addCommand(folder: String, branch: String, path: String, windows isWindows: Bool) -> String {
         if isWindows {
-            return cmd("git -C \(winQuote(folder)) worktree add -b \(branch) \(winQuote(path)) 2>&1 && echo \(okMarker)")
+            return powershell(gitPS("-C $a[0] worktree add -b $a[1] -- $a[2]", ok: true), values: [folder, branch, path])
         }
         return posixPath + "git -C \(shellQuote(folder)) worktree add -b \(shellQuote(branch)) \(shellQuote(path)) </dev/null 2>&1 && echo \(okMarker)"
     }
@@ -91,7 +103,7 @@ enum Worktrees {
     /// Never `--force`: git refuses when the worktree has changes.
     static func removeCommand(repo: String, path: String, windows isWindows: Bool) -> String {
         if isWindows {
-            return cmd("git -C \(winQuote(repo)) worktree remove \(winQuote(path)) 2>&1 && echo \(okMarker)")
+            return powershell(gitPS("-C $a[0] worktree remove -- $a[1]", ok: true), values: [repo, path])
         }
         return posixPath + "git -C \(shellQuote(repo)) worktree remove \(shellQuote(path)) </dev/null 2>&1 && echo \(okMarker)"
     }
@@ -99,7 +111,7 @@ enum Worktrees {
     /// One call for the branch, whether it's a linked worktree and whether it's a repo at all.
     static func branchCommand(cwd: String, windows isWindows: Bool) -> String {
         if isWindows {
-            return cmd("git -C \(winQuote(cwd)) rev-parse --abbrev-ref HEAD --git-dir --git-common-dir 2>nul")
+            return powershell("& git -C $a[0] rev-parse --abbrev-ref HEAD --git-dir --git-common-dir 2>$null", values: [cwd])
         }
         return posixPath + "git -C \(shellQuote(cwd)) rev-parse --abbrev-ref HEAD --git-dir --git-common-dir </dev/null 2>/dev/null"
     }
@@ -107,7 +119,7 @@ enum Worktrees {
     /// Prints the repo root of `cwd` (git prints forward slashes, also on Windows).
     static func toplevelCommand(cwd: String, windows isWindows: Bool) -> String {
         if isWindows {
-            return cmd("git -C \(winQuote(cwd)) rev-parse --show-toplevel 2>nul")
+            return powershell("& git -C $a[0] rev-parse --show-toplevel 2>$null", values: [cwd])
         }
         return posixPath + "git -C \(shellQuote(cwd)) rev-parse --show-toplevel </dev/null 2>/dev/null"
     }

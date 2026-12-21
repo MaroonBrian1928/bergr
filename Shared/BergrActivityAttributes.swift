@@ -44,6 +44,8 @@ nonisolated struct BergrActivityAttributes {
         var title: String
         var question: String
         var options: [Option]
+        /// The answerID of the alert this question came with: its buttons answer only that one.
+        var answerID: String? = nil
     }
 
     /// One button: a numbered choice from the screen (`key` empty), or Yes / No / Esc (`key` is

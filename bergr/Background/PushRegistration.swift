@@ -19,8 +19,9 @@ final class PushRegistration {
     static let key = "bergr.push.enabled"
 
     var enabled: Bool {
-        get { access(keyPath: \.enabled); return UserDefaults.standard.bool(forKey: Self.key) }
+        get { access(keyPath: \.enabled); return !isolated && UserDefaults.standard.bool(forKey: Self.key) }
         set {
+            guard !isolated else { return }
             withMutation(keyPath: \.enabled) { UserDefaults.standard.set(newValue, forKey: Self.key) }
             // macOS (Delivery.helperSupported is false there) keeps the flag but never registers.
             if newValue { if Delivery.helperSupported { register() } } else { unregisterFromRelay() }
@@ -32,9 +33,7 @@ final class PushRegistration {
     func alertsChanged() {
         if alerts != Delivery.notifications { alerts = Delivery.notifications }
         if prefs != NotificationPrefs.load() {
-            let errorsChanged = prefs.errors != NotificationPrefs.load().errors
             prefs = NotificationPrefs.load()
-            if errorsChanged { syncBadgePref() }  // the relay's "went quiet" alerts follow the errors kind
         }
         focusChanged()
     }
@@ -91,13 +90,15 @@ final class PushRegistration {
     @ObservationIgnored private var written: [UUID: (session: ObjectIdentifier, state: String)] = [:]
     @ObservationIgnored private var started = false
 
-    private init() {}
+    private let isolated: Bool
+    init(isolated: Bool = debugFlag("bergr.demo")) { self.isolated = isolated }
 
     // MARK: Token
 
     nonisolated static func hex(_ token: Data) -> String { token.map { String(format: "%02x", $0) }.joined() }
 
     func register() {
+        guard !isolated else { return }
         lastError = nil
         Task {
             let center = UNUserNotificationCenter.current()
@@ -112,9 +113,10 @@ final class PushRegistration {
     }
 
     func didRegister(token: Data) {
+        guard !isolated else { return }
         lastError = nil
         let hex = Self.hex(token)
-        PushOwner.publish(deviceID: Self.deviceID(token: hex))
+        PushOwner.publish(deviceID: PushCredentials.installationID())
         Task { await registerWithRelay(token: hex) }
     }
 
@@ -133,78 +135,193 @@ final class PushRegistration {
     nonisolated static let sandbox = false
     #endif
 
-    private static let secretKey = "bergr.push.secret"
+    /// Bumped when helper credentials must be written again (a new registration).
+    private var provisionTick = 0
 
-    /// Registers this token with the relay once and keeps the secret it hands out; machines get
-    /// only that secret, never the token or a signing key.
+    /// Registers this token with the relay (protocol v3) and keeps the admin credential in the
+    /// Keychain. A new token: the old credential is deleted at the relay (queued until it is), and
+    /// every machine gets a new helper credential.
     private func registerWithRelay(token: String) async {
         // Turned off and on again quickly: the removal goes first, or it would remove this one.
         await unregistering?.value
-        let saved = UserDefaults.standard.dictionary(forKey: Self.secretKey) as? [String: String]
-        if saved?["token"] == token, saved?["relay"] == Self.relayURL.absoluteString, saved?["secret"] != nil {
-            deviceToken = token
-            syncBadgePref()
+        PushCredentials.migrateFromV2()
+        guard PushAlertKey.root(create: true) != nil, PushAlertKey.routing(create: true) != nil else {
+            lastError = "Couldn't save the push keys in the Keychain."
             return
         }
+        if PushCredentials.adopt(token: token, relay: Self.relayURL.absoluteString) {
+            deviceToken = token
+            await Self.flushDeletes()
+            await Self.flushHelperDeletes()
+            return
+        }
+        await Self.flushDeletes()
+        await Self.flushHelperDeletes()
         var request = URLRequest(url: Self.relayURL.appending(path: "v1/register"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.httpBody = try? JSONSerialization.data(withJSONObject: [
-            "token": token, "bundle_id": Bundle.main.bundleIdentifier ?? "", "sandbox": Self.sandbox,
-            "badge": AppBadge.enabled()])
+            "token": token, "bundle_id": Bundle.main.bundleIdentifier ?? "", "sandbox": Self.sandbox])
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            guard (response as? HTTPURLResponse)?.statusCode == 200, let secret = object?["secret"] as? String else {
+            guard (response as? HTTPURLResponse)?.statusCode == 200, let credential = object?["credential"] as? String else {
                 lastError = "The push relay refused this device: \(object?["error"] as? String ?? "no answer")"
                 return
             }
-            UserDefaults.standard.set(
-                ["token": token, "secret": secret, "relay": Self.relayURL.absoluteString], forKey: Self.secretKey)
+            guard PushCredentials.setAdmin(.init(credential: credential, relay: Self.relayURL.absoluteString, token: token)) else {
+                lastError = "Couldn't save the push relay's credential in the Keychain."
+                return
+            }
+            written = [:]
+            provisionTick += 1
             deviceToken = token
         } catch {
             lastError = "Couldn't reach the push relay: \(error.localizedDescription)"
         }
     }
 
-    /// Tells the relay whether pushes should carry the icon badge (Settings → Show badge). Old
-    /// relays answer 404; nothing to do then.
-    func syncBadgePref() {
-        guard let secret = relaySecret else { return }
-        var request = URLRequest(url: Self.relayURL.appending(path: "v1/prefs"))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: ["badge": AppBadge.enabled(), "errors": NotificationPrefs.load().errors])
-        Task { _ = try? await URLSession.shared.data(for: request) }
+    /// Sends the queued DELETE /v1/register calls; each leaves the queue once the relay confirms
+    /// (204, or 401: already gone).
+    nonisolated static func flushDeletes(store: SecretStore = KeychainSecretStore.shared,
+                                         send: (URLRequest) async -> Int? = { request in
+                                             (try? await URLSession.shared.data(for: request))
+                                                 .flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
+                                         }) async {
+        guard !debugFlag("bergr.demo") else { return }
+        for entry in PushCredentials.pendingDeletes(store) {
+            guard let relay = URL(string: entry.relay) else { continue }
+            var request = URLRequest(url: relay.appending(path: "v1/register"))
+            request.httpMethod = "DELETE"
+            request.setValue("Bearer \(entry.credential)", forHTTPHeaderField: "Authorization")
+            request.timeoutInterval = 10
+            let status = await send(request)
+            if status == 204 || status == 401 {
+                PushCredentials.setPendingDeletes(PushCredentials.pendingDeletes(store).filter { $0 != entry }, store)
+            }
+        }
     }
 
-    /// The relay secret for the current token.
+    /// The admin credential for the current token (name kept for callers).
     var relaySecret: String? {
-        let saved = UserDefaults.standard.dictionary(forKey: Self.secretKey) as? [String: String]
-        return saved?["token"] == deviceToken ? saved?["secret"] : nil
+        guard !isolated, let admin = PushCredentials.admin(), admin.token == deviceToken else { return nil }
+        return admin.credential
+    }
+
+    /// An admin call to the relay; the status, nil when it couldn't be reached.
+    nonisolated static func adminCall(_ method: String, path: String, body: [String: Any]?, credential: String,
+                                      relay: URL = relayURL) async -> (status: Int?, object: [String: Any]?) {
+        guard !debugFlag("bergr.demo") else { return (nil, nil) }
+        var request = URLRequest(url: relay.appending(path: path))
+        request.httpMethod = method
+        request.timeoutInterval = 15
+        request.setValue("Bearer \(credential)", forHTTPHeaderField: "Authorization")
+        if let body {
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        }
+        guard let (data, response) = try? await URLSession.shared.data(for: request) else { return (nil, nil) }
+        return ((response as? HTTPURLResponse)?.statusCode, (try? JSONSerialization.jsonObject(with: data)) as? [String: Any])
+    }
+
+    /// This machine's helper credential, m and key: issues one (POST /v1/helpers) when there is none.
+    private func provision(_ host: UUID) async -> (credential: String, machine: String, key: Data)? {
+        guard let admin = PushCredentials.admin(), let relay = URL(string: admin.relay),
+              let root = PushAlertKey.root(create: true), let routing = PushAlertKey.routing(create: true) else { return nil }
+        var helper = PushCredentials.helper(host)
+        let m = PushAlertKey.machineID(routing: routing, host: host, generation: helper.generation)
+        if let credential = helper.credential, helper.machine == m {
+            PushAlertKey.setMachine(m, host: host)
+            return (credential, m, PushAlertKey.machineKey(root: root, machine: m))
+        }
+        let (status, object) = await Self.adminCall("POST", path: "v1/helpers", body: ["machine": m],
+                                                    credential: admin.credential, relay: relay)
+        if status == 401 { await registrationRejected(); return nil }
+        guard status == 200, let credential = object?["credential"] as? String else { return nil }
+        helper.credential = credential
+        helper.machine = m
+        guard PushCredentials.setHelper(helper, for: host) else { return nil }
+        PushAlertKey.setMachine(m, host: host)
+        return (credential, m, PushAlertKey.machineKey(root: root, machine: m))
+    }
+
+    @ObservationIgnored private var recoveredThisLaunch = false
+
+    /// The relay answered 401 to an admin call: the registration expired or was deleted. Cached
+    /// credentials go, the phone registers again and helpers are reprovisioned; once per launch.
+    func registrationRejected() async {
+        guard !isolated else { return }
+        guard !recoveredThisLaunch else { return }
+        recoveredThisLaunch = true
+        PushCredentials.dropRejectedRegistration()
+        written = [:]
+        guard let token = deviceToken else { return }
+        await registerWithRelay(token: token)
+    }
+
+    /// Sends the queued DELETE /v1/helpers calls; each leaves the queue on 2xx, 401 or 404.
+    nonisolated static func flushHelperDeletes(store: SecretStore = KeychainSecretStore.shared,
+                                               send: (URLRequest) async -> Int? = { request in
+                                                   (try? await URLSession.shared.data(for: request))
+                                                       .flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
+                                               }) async {
+        guard !debugFlag("bergr.demo") else { return }
+        for entry in PushCredentials.pendingHelperDeletes(store) {
+            guard let relay = URL(string: entry.relay) else { continue }
+            var request = URLRequest(url: relay.appending(path: "v1/helpers"))
+            request.httpMethod = "DELETE"
+            request.setValue("Bearer \(entry.credential)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: ["machine": entry.machine])
+            request.timeoutInterval = 10
+            guard let status = await send(request), (200..<300).contains(status) || status == 401 || status == 404 else { continue }
+            PushCredentials.setPendingHelperDeletes(PushCredentials.pendingHelperDeletes(store).filter { $0 != entry }, store)
+        }
+    }
+
+    /// Revokes a machine's helper credential and issues a new one under a new m (generation + 1).
+    func revokeHelper(_ host: UUID) async {
+        guard !isolated else { return }
+        guard let admin = PushCredentials.admin() else { return }
+        var helper = PushCredentials.helper(host)
+        if let old = helper.machine {
+            PushCredentials.queueHelperDelete(.init(relay: admin.relay, credential: admin.credential, machine: old))
+            PushAlertKey.setMachine(old, host: nil)
+            await Self.flushHelperDeletes()
+        }
+        helper = PushCredentials.Helper(generation: helper.generation + 1)
+        PushCredentials.setHelper(helper, for: host)
+        written[host] = nil
+        provisionTick += 1
+    }
+
+    /// A machine was removed from Bergr: its helper credential is revoked at the relay.
+    func machineRemoved(_ host: UUID) {
+        guard !isolated else { return }
+        let helper = PushCredentials.helper(host)
+        PushCredentials.setHelper(nil, for: host)
+        written[host] = nil
+        guard let m = helper.machine else { return }
+        PushAlertKey.setMachine(m, host: nil)
+        guard let admin = PushCredentials.admin() else { return }
+        PushCredentials.queueHelperDelete(.init(relay: admin.relay, credential: admin.credential, machine: m))
+        Task { await Self.flushHelperDeletes() }
     }
 
     /// Tells the relay to forget this device (204 or 401 both mean it's gone), then drops the
-    /// stored secret so turning push on again registers fresh.
+    /// stored credentials so turning push on again registers fresh.
     private func unregisterFromRelay() {
-        guard let saved = UserDefaults.standard.dictionary(forKey: Self.secretKey) as? [String: String],
-              let secret = saved["secret"] else { return }
-        let relay = saved["relay"].flatMap(URL.init(string:)) ?? Self.relayURL
+        guard let admin = PushCredentials.admin() else { return }
         // Forgotten now, not when the relay answers: turning push back on registers fresh.
-        UserDefaults.standard.removeObject(forKey: Self.secretKey)
+        PushCredentials.setAdmin(nil)
+        PushCredentials.setHelpers(PushCredentials.helpers().mapValues { .init(generation: $0.generation) })
+        var deletes = PushCredentials.pendingDeletes()
+        deletes.append(.init(relay: admin.relay, credential: admin.credential))
+        PushCredentials.setPendingDeletes(deletes)
         unregistering = Task {
-            var request = URLRequest(url: relay.appending(path: "v1/register"))
-            request.httpMethod = "DELETE"
-            request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
-            do {
-                let (_, response) = try await URLSession.shared.data(for: request)
-                let status = (response as? HTTPURLResponse)?.statusCode
-                if status != 204 && status != 401 {
-                    lastError = "The push relay didn't confirm removing this device (status \(status ?? 0))."
-                }
-            } catch {
-                lastError = "Couldn't reach the push relay to remove this device: \(error.localizedDescription)"
+            await Self.flushDeletes()
+            if !PushCredentials.pendingDeletes().isEmpty {
+                lastError = "The push relay didn't confirm removing this device. Bergr tries again later."
             }
         }
     }
@@ -216,7 +333,13 @@ final class PushRegistration {
     // MARK: Saving on machines
 
     /// Starts following the sessions: saves (or removes) this device on each machine once it connects.
-    func run(sessions: SessionStore) {
+    func run(sessions: SessionStore, migrateCredentials: () -> Void = {
+        PushCredentials.migrateFromV2()
+        KeychainSecretStore.shared.migrateAccessibility(PushCredentials.allServices)
+    }) {
+        guard !isolated, !sessions.isolated else { return }
+        // v2's secret and alert key go on the first launch of this build (no compatibility).
+        migrateCredentials()
         guard Delivery.helperSupported, !started else { return }
         started = true
         self.sessions = sessions
@@ -227,6 +350,7 @@ final class PushRegistration {
     private func observe() {
         let current = withObservationTracking {
             _ = focus
+            _ = provisionTick
             return (enabled, deviceToken, alerts, prefs, (ApprovalRuleStore.shared.rules, ApprovalRuleStore.shared.askPatterns), (sessions?.ids ?? []).compactMap { id in
                 sessions?.existing(id).map { ($0, $0.state == .connected && $0.canRunCommands) }
             })
@@ -244,30 +368,43 @@ final class PushRegistration {
             let identity = ObjectIdentifier(session)
             let state = "\(token)|\(current.0)|\(alerts)|\(TimeZone.current.identifier)|\(prefs.fingerprint(host: id))|\(Self.rulesFingerprint(rules, host: id))|\(askPatterns)"
             if let last = written[id], last.session == identity, last.state == state { continue }
-            // Removing needs no secret (the payload only uses the device id), so it still works
-            // after the relay secret was forgotten.
-            guard let secret = relaySecret ?? (current.0 ? nil : "") else { continue }
             written[id] = (identity, state)
-            let command = Self.command(token: token, secret: secret, enabled: current.0, alerts: alerts, host: id, prefs: prefs,
-                                       rules: rules, askPatterns: askPatterns, windows: session.isWindowsHost)
             let enabled = current.0
+            let windows = session.isWindowsHost
             Task { @MainActor [weak self] in
+                guard let self else { return }
                 if enabled, let reason = await Self.probe(session) {
-                    self?.helperState[id] = .unsupported(reason)
+                    self.helperState[id] = .unsupported(reason)
                     return
                 }
-                if await Self.run(command, on: session) == false {
-                    if self?.written[id]?.state == state { self?.written[id] = nil }
-                    if enabled { self?.helperState[id] = .failed("couldn't save this phone on the machine (is Python 3 there?)") }
+                let payload: Data
+                if enabled {
+                    guard let helper = await self.provision(id) else {
+                        if self.written[id]?.state == state { self.written[id] = nil }
+                        self.helperState[id] = .failed("the push relay didn't issue a credential for this machine")
+                        return
+                    }
+                    payload = Self.payload(installation: PushCredentials.installationID(), credential: helper.credential,
+                                           machine: helper.machine, key: helper.key, enabled: true, alerts: alerts,
+                                           relay: URL(string: PushCredentials.admin()?.relay ?? "") ?? Self.relayURL,
+                                           host: id, prefs: prefs, rules: rules, askPatterns: askPatterns,
+                                           drop: [Self.legacyDeviceID(token: token)])
+                } else {
+                    payload = Self.removal(installation: PushCredentials.installationID(),
+                                           drop: [Self.legacyDeviceID(token: token)])
+                }
+                if await Self.run(Self.command(payload: payload, windows: windows), on: session) == false {
+                    if self.written[id]?.state == state { self.written[id] = nil }
+                    if enabled { self.helperState[id] = .failed("couldn't save this phone on the machine (is Python 3 there?)") }
                     return
                 }
                 if enabled {
-                    await self?.checkHelper(on: session)
+                    await self.checkHelper(on: session)
                     await Self.importAutoApprovals(on: session)
                 } else if PushOwner.isMine {
                     // Only when notifications are off on the phone's notifying build: when the other
                     // build owns them, it still needs the helper running on this machine.
-                    await self?.removeHelper(on: session)
+                    await self.removeHelper(on: session)
                 }
             }
         }
@@ -457,6 +594,7 @@ final class PushRegistration {
 
     /// Asks once (per machine) to install or update the helper when it is missing or older than the bundled one.
     func checkHelper(on session: HostSession) async {
+        guard !isolated, session.canRunCommands else { return }
         let id = session.host.id
         guard let bundled = Self.bundledVersion else {
             helperState[id] = .failed("the helper is missing from the app")
@@ -512,6 +650,7 @@ final class PushRegistration {
 
     /// Installs (or updates) the helper after the user agreed.
     func install(on session: HostSession) async {
+        guard !isolated, session.canRunCommands else { return }
         let id = session.host.id
         let name = session.host.name
         guard let script = Self.bundledScript else {
@@ -552,6 +691,7 @@ final class PushRegistration {
 
     /// Settings' Install button: clears an earlier "Not now" and installs right away.
     func installFromSettings(on session: HostSession) {
+        guard !isolated, session.canRunCommands else { return }
         Self.setDeclined(false, host: session.host.id)
         installQueue.remove(session.host.id)
         Task { await install(on: session) }
@@ -559,46 +699,43 @@ final class PushRegistration {
 
     // MARK: Command
 
-    /// A stable id for this device on machines, so the token itself never has to be stored there.
-    nonisolated static func deviceID(token: String) -> String {
+    /// v2's id for this device on machines (from the APNs token): its entry is dropped from push.json.
+    nonisolated static func legacyDeviceID(token: String) -> String {
         SHA256.hash(data: Data(token.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// What goes in the payload for this device: the relay and its secret, not the APNs token.
-    nonisolated static func payload(token: String, secret: String, enabled: Bool, alerts: Bool = true,
-                                    relay: URL = relayURL, name: String, key: Data? = PushAlertKey.current(),
+    /// The helper device entry (protocol v3): this machine's credential, m and key only, never the
+    /// phone's root or routing key, the APNs token, or the phone's name.
+    nonisolated static func payload(installation: String, credential: String, machine: String, key: Data,
+                                    enabled: Bool = true, alerts: Bool = true, relay: URL = relayURL,
                                     host: UUID? = nil, prefs: NotificationPrefs? = nil,
-                                    rules: [ApprovalRule]? = nil, askPatterns: [String]? = nil) -> Data {
-        var device: [String: Any] = ["id": deviceID(token: token), "relay": relay.absoluteString,
-                                     "secret": secret, "name": name]
-        // Bergr's id for this machine, sent back with each alert so a tap opens this machine.
-        if let host { device["host_id"] = host.uuidString }
-        if let key { device["key"] = key.base64EncodedString() }
-        // Off: the helper keeps the Live Activity current but sends no notifications (v10 on).
-        if !alerts { device["alerts"] = false }
-        // Kinds, muted agents, quiet hours (v13 on); older helpers ignore the field.
+                                    rules: [ApprovalRule]? = nil, askPatterns: [String]? = nil,
+                                    drop: [String] = []) -> Data {
+        guard enabled else { return removal(installation: installation, drop: drop) }
+        var device: [String: Any] = ["id": installation, "relay": relay.absoluteString, "credential": credential,
+                                     "machine": machine, "key": key.base64EncodedString(), "alerts": alerts,
+                                     "errors": (prefs ?? NotificationPrefs.load()).errors]
         if let prefs { device["prefs"] = prefs.payload(host: host) }
-        // "Always allow" rules for this machine (v15 on); older helpers ignore the field.
-        if let rules { device["rules"] = ApprovalRuleStore.payload(rules, host: host) }
-        // "Always ask" patterns (v18 on): never auto-answered, no Yes on the alert.
+        // "Always allow" rules for this machine; "Always ask" patterns (never auto-answered).
+        if let rules { device["rules"] = ApprovalRuleStore.payload(rules, host: host, machine: machine) }
         if let askPatterns { device["askPatterns"] = askPatterns }
-        var object: [String: Any] = ["op": enabled ? "add" : "remove", "device": device]
-        // The other Bergr on this phone (dev or TestFlight) leaves the helper as this one joins:
-        // one alert per event, even before that build is opened again.
-        let others = PushOwner.otherDeviceIDs.filter { $0 != device["id"] as? String }
-        // Also when this build's own entry is being removed (it stays running instead): the other
-        // build's still goes, since this one gets the notifications now.
-        if PushOwner.isMine, !others.isEmpty { object["drop"] = others }
-        return (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
+        return encode(op: "add", device: device, drop: drop)
     }
 
-    /// Script and payload both travel base64-encoded, so no shell quoting can break them.
-    static func command(token: String, secret: String, enabled: Bool, alerts: Bool = true, host: UUID? = nil,
-                        prefs: NotificationPrefs? = nil, rules: [ApprovalRule]? = nil, askPatterns: [String]? = nil,
-                        windows: Bool = false) -> RemoteCommand {
-        command(payload: payload(token: token, secret: secret, enabled: enabled, alerts: alerts,
-                                 name: DeviceName.current, host: host, prefs: prefs, rules: rules, askPatterns: askPatterns),
-                windows: windows)
+    /// Takes this build's entry off a machine.
+    nonisolated static func removal(installation: String, drop: [String] = []) -> Data {
+        encode(op: "remove", device: ["id": installation], drop: drop)
+    }
+
+    private nonisolated static func encode(op: String, device: [String: Any], drop: [String]) -> Data {
+        var object: [String: Any] = ["op": op, "device": device]
+        // The other Bergr on this phone (dev or TestFlight) leaves the helper as this one joins:
+        // one alert per event. v2 entries of this build go too.
+        var others = drop
+        if PushOwner.isMine { others += PushOwner.otherDeviceIDs }
+        others = Array(Set(others.filter { $0 != device["id"] as? String })).sorted()
+        if !others.isEmpty { object["drop"] = others }
+        return (try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])) ?? Data()
     }
 
     nonisolated static func rulesFingerprint(_ rules: [ApprovalRule], host: UUID) -> String {

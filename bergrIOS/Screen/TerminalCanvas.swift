@@ -3,6 +3,7 @@ import CoreText
 import HerdrKit
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Draws a `ScreenFrame` cell by cell and turns touches and keys into terminal input.
 final class TerminalCanvasView: UIView, UITextInput {
@@ -955,7 +956,7 @@ extension TerminalCanvasView: UIEditMenuInteractionDelegate {
                 })
             }
             actions.append(UIAction(title: "Copy Link", image: UIImage(systemName: "link")) { _ in
-                UIPasteboard.general.url = url
+                UIPasteboard.general.setItems([[UTType.url.identifier: url]], options: Pasteboard.options())
             })
             return UIMenu(title: url.absoluteString, children: actions)
         }

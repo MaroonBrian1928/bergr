@@ -23,7 +23,7 @@ final class SettingsShotsTests: XCTestCase {
             app.buttons["Done"].firstMatch.tap()
             app.buttons["Machines"].firstMatch.tap()
             sleep(1)
-            app.buttons["Demo machine"].firstMatch.tap()
+            app.navigationBars.buttons.matching(NSPredicate(format: "label BEGINSWITH 'studio'")).firstMatch.tap()
             app.buttons["Manage Machines…"].firstMatch.tap()
             sleep(2)
             shot("machines-\(mode)", folder)

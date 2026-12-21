@@ -8,7 +8,7 @@ enum ReplyDrafts {
 
     static func text(for agent: String?, in defaults: UserDefaults = .standard) -> String {
         guard let agent else { return "" }
-        return (defaults.dictionary(forKey: key) as? [String: String])?[agent] ?? ""
+        return ProtectedStore.of(defaults).dictionary(key, migrating: defaults)[agent] ?? ""
     }
 
     /// The draft text put back from replies that were never delivered, per agent. A draft counts as
@@ -16,7 +16,7 @@ enum ReplyDrafts {
     static let restoredKey = "bergr.replyDraftsRestored"
 
     private static func restored(in defaults: UserDefaults) -> [String: String] {
-        defaults.dictionary(forKey: restoredKey) as? [String: String] ?? [:]
+        ProtectedStore.of(defaults).dictionary(restoredKey, migrating: defaults)
     }
 
     /// Whether the agent's draft holds replies that were put back unsent.
@@ -41,7 +41,7 @@ enum ReplyDrafts {
         set(draft, for: agent, in: defaults)
         var marks = restored(in: defaults)
         marks[agent] = draft
-        defaults.set(marks, forKey: restoredKey)
+        ProtectedStore.of(defaults).setDictionary(marks, restoredKey)
     }
 
     static func set(_ text: String, for agent: String?, in defaults: UserDefaults = .standard) {
@@ -49,12 +49,13 @@ enum ReplyDrafts {
         var marks = restored(in: defaults)
         if let mark = marks[agent], mark != text {
             marks[agent] = nil
-            defaults.set(marks, forKey: restoredKey)
+            ProtectedStore.of(defaults).setDictionary(marks, restoredKey)
         }
-        var all = defaults.dictionary(forKey: key) as? [String: String] ?? [:]
+        let store = ProtectedStore.of(defaults)
+        var all = store.dictionary(key, migrating: defaults)
         guard all[agent, default: ""] != text else { return }
         all[agent] = text.isEmpty ? nil : text
-        defaults.set(all, forKey: key)
+        store.setDictionary(all, key)
         NotificationCenter.default.post(name: changed, object: nil, userInfo: ["agent": agent])
     }
 

@@ -124,7 +124,7 @@ struct WrappedInviter: ViewModifier {
                 let month = Calendar.current.component(.month, from: .now)
                 let defaults = UserDefaults.standard
                 guard month == 12 || month == 1, !defaults.bool(forKey: Self.key),
-                      !defaults.bool(forKey: "bergr.demo"), ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+                      !debugFlag("bergr.demo"), ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
                       WrappedJob.shared.stats == nil, hosts.hosts.contains(where: { !$0.isDemo }) else { return }
                 try? await Task.sleep(for: .seconds(2))  // after the main screen has settled
                 guard !Task.isCancelled else { return }

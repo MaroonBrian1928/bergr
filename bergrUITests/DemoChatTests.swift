@@ -9,7 +9,7 @@ final class DemoChatTests: XCTestCase {
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
                                 "-bergr.demo", "YES", "-bergr.demoChat", "YES"]
         app.launch()
-        let row = app.staticTexts["Add a dark mode toggle"].firstMatch
+        let row = app.descendants(matching: .any)[demoRowID("t1")].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 15))
         row.tap()
         let field = app.descendants(matching: .any)["reply-field"].firstMatch
@@ -19,7 +19,7 @@ final class DemoChatTests: XCTestCase {
         sleep(4) // keyboard up, nothing touched: the list must hold still
         field.typeText("check the deploy")
         app.buttons["send-button"].tap()
-        XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'roll'")).firstMatch
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'roll gamma forward now'")).firstMatch
             .waitForExistence(timeout: 15), "the fake agent answers")
         sleep(6) // after the answer, still nothing touched
     }

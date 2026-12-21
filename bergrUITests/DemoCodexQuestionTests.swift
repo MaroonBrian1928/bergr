@@ -5,15 +5,12 @@ final class DemoCodexQuestionTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-bergr.demo", "YES"]
         app.launch()
-        let row = app.staticTexts["Where should product images be cached?"].firstMatch
+        let row = app.descendants(matching: .any)[demoRowID("t12")].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 15)); row.tap()
-        let opt = app.staticTexts["In Redis"].firstMatch
+        let opt = app.staticTexts["Shared cache"].firstMatch
         XCTAssertTrue(opt.waitForExistence(timeout: 15)); opt.tap()
-        sleep(8)
-        let err = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'select this Codex question'")).firstMatch
-        XCTAssertFalse(err.exists, "pick failed")
-        // The fake agent took it and works on: back on the list, only one agent still needs you.
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        XCTAssertTrue(app.staticTexts["Needs you, 1"].waitForExistence(timeout: 15), "the agent took the answer")
+        let result = app.descendants(matching: .any).matching(
+            NSPredicate(format: "label CONTAINS 'Product images are cached now'")).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 15), "The cache answer completes the simulated turn")
     }
 }

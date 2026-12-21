@@ -171,9 +171,11 @@ enum AnswerRecorder {
         question: String, answer: String, session: HostSession, terminal: Terminal, source: ApprovalEntry.Source
     ) {
         let host = session.host
-        ApprovalLog.record(
-            machine: host.name.isEmpty ? host.target.host : host.name,
-            agent: terminal.status?.app ?? terminal.displayName, question: question, answer: answer, source: source)
+        if !host.isDemo {
+            ApprovalLog.record(
+                machine: host.name.isEmpty ? host.target.host : host.name,
+                agent: terminal.status?.app ?? terminal.displayName, question: question, answer: answer, source: source)
+        }
         guard let agent = ChatAgent.detect(terminal) else { return }
         let front = terminal.foreground.flatMap { fg in
             ChatAgent.detect(name: fg.name, argv: fg.argv) == agent ? fg : nil
@@ -384,28 +386,37 @@ struct AnswerFlow {
 /// Posts a sealed answer to the relay's mailbox (POST /v1/answer); true when the relay took it.
 struct RemoteAnswerSender {
     var relay: URL
+    /// The admin credential.
     var secret: () -> String?
-    var key: () -> Data?
+    /// Bergr's host id → the machine's m and key.
+    var resolve: (String) -> (m: String, key: Data)?
     var post: (URLRequest) async -> Int?
+    /// A 401: the registration expired; the one recovery path (once per launch).
+    var rejected: @MainActor () async -> Void = { await PushRegistration.shared.registrationRejected() }
 
-    func send(machine: String, answerID: String, choice: PushAlertKey.AnswerChoice) async -> Bool {
-        guard let secret = secret(), let key = key(),
-              let body = RemoteAnswer.body(machine: machine, answerID: answerID, choice: choice, key: key) else { return false }
+    func send(machine host: String, answerID: String, choice: PushAlertKey.AnswerChoice) async -> Bool {
+        guard let secret = secret(), let (m, key) = resolve(host),
+              let body = RemoteAnswer.body(machine: m, answerID: answerID, choice: choice, key: key) else { return false }
         var request = URLRequest(url: relay.appending(path: "v1/answer"))
         request.httpMethod = "POST"
         request.timeoutInterval = 10
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
         request.httpBody = body
-        return await post(request) == 204
+        let status = await post(request)
+        if status == 401 { await rejected() }
+        return status == 204
     }
 
     static var live: RemoteAnswerSender {
-        RemoteAnswerSender(
-            relay: (UserDefaults.standard.dictionary(forKey: "bergr.push.secret")?["relay"] as? String)
-                .flatMap(URL.init(string:)) ?? PushRegistration.relayURL,
-            secret: { UserDefaults.standard.dictionary(forKey: "bergr.push.secret")?["secret"] as? String },
-            key: { PushAlertKey.stored() },
+        let admin = debugFlag("bergr.demo") ? nil : PushCredentials.admin()
+        return RemoteAnswerSender(
+            relay: admin.flatMap { URL(string: $0.relay) } ?? PushRegistration.relayURL,
+            secret: { admin?.credential },
+            resolve: { host in
+                guard let m = PushAlertKey.machine(forHost: host), let root = PushAlertKey.root() else { return nil }
+                return (m, PushAlertKey.machineKey(root: root, machine: m))
+            },
             post: { request in
                 (try? await URLSession.shared.data(for: request)).flatMap { ($0.1 as? HTTPURLResponse)?.statusCode }
             })
@@ -517,8 +528,16 @@ extension RemoteAnswer {
         _ request: AnswerRequest, helperVersion: Int?, latest: (String, String) -> String?
     ) -> (id: String, choice: PushAlertKey.AnswerChoice)? {
         guard let choice = intentChoice(request), helperVersion.map({ $0 >= minHelperVersion }) ?? true,
-              let id = latest(request.host, request.address) else { return nil }
+              !request.answerID.isEmpty, let id = latest(request.host, request.address), id == request.answerID
+        else { return nil }
         return (id, choice)
+    }
+
+    /// A button shown for an earlier question: the terminal has since asked another one (its latest
+    /// answerID differs from the one the button was bound to). Such a tap is dropped.
+    nonisolated static func intentStale(_ request: AnswerRequest, latest: (String, String) -> String?) -> Bool {
+        guard !request.answerID.isEmpty, let current = latest(request.host, request.address) else { return false }
+        return current != request.answerID
     }
 
     /// Sends a Live Activity / Watch answer through the relay; false keeps the SSH path.

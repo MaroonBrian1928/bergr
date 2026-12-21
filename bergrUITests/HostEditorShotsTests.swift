@@ -7,15 +7,13 @@ final class HostEditorShotsTests: XCTestCase {
         guard let folder = ProcessInfo.processInfo.environment["BERGR_SHOTS"] else { throw XCTSkip("BERGR_SHOTS not set") }
         for style in ["Dark", "Light"] {
             let app = XCUIApplication()
-            app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-bergr.demo", "YES",
+            app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US",
                                     "-appearance", style.lowercased()]
             app.launch()
-            XCTAssertTrue(app.staticTexts["Running tests"].firstMatch.waitForExistence(timeout: 15))
-            app.buttons["Machines"].tap()
-            let title = app.navigationBars.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Demo machine'")).firstMatch
-            XCTAssertTrue(title.waitForExistence(timeout: 5))
-            title.tap()
-            let add = app.buttons["Add Machine…"]
+            let settings = app.buttons["Settings"].firstMatch
+            XCTAssertTrue(settings.waitForExistence(timeout: 15))
+            settings.tap()
+            let add = app.buttons["Add Machine"].firstMatch
             XCTAssertTrue(add.waitForExistence(timeout: 5))
             add.tap()
             let field = app.textFields["address-field"]

@@ -1,37 +1,32 @@
 # App Privacy answers (App Store Connect → App Privacy)
 
-Based on what the app and the relay actually do (see privacy-policy.md and relay/src/index.js).
+Based on what the app and the relay actually do (see privacy-policy.md, docs/push-v3.md and
+relay/src/index.js).
 
-**Do you or your third-party partners collect data from this app?** Yes, only with notifications on
-(they come through the helpers on the user's computers): the push token, and each computer's
-check-ins. The App Store build has no Live Activity and no "Bergr stays running" (Debug only).
+**Do you or your third-party partners collect data from this app?** Yes, only with notifications on:
+the push token.
 
 | Data type | Collected | Linked to the user | Tracking | Purpose |
 |---|---|---|---|---|
-| Identifiers → Device ID (the APNs push token) | Yes, only when updates come through the helpers | No (no account; the relay knows nothing else about the person) | No | App Functionality |
-| Other Data (each computer's check-in: its name, how many agents need you / are working / are done, the helper version, when it was last heard) | Yes, only with notifications on | No | No | App Functionality |
+| Identifiers → Device ID (the APNs push token) | Yes, only with notifications on | No | No | App Functionality |
 
-Everything else: **not collected**. Specifically:
+Everything else: **not collected**.
 
-- Contact info, health, financial, location, contacts, browsing and search history, purchases: no.
-- User content (agent conversations, terminal output, images): **not collected**. It travels
-  directly between the device and the user's own computers over SSH; alerts through the relay are
-  end-to-end encrypted, so the relay can't read them.
-- Diagnostics, usage data: no analytics or crash reporting SDKs.
-- The hashed IP address used for rate limiting is handled by Cloudflare's rate limiter and not
-  stored by Bergr; Apple treats data processed only transiently like this as not collected.
-- Location: not used in the App Store build.
-- Check-ins are kept per computer and dropped 30 days after a computer stops sending them; all of
-  it goes when the registration is deleted (notifications off).
-- "Went quiet" alerts: the relay writes these itself from a check-in (computer name, agents
-  working), unencrypted, and sends them through APNs. Covered by the check-in row above.
-- Answers from notification buttons: sealed on the device for the computer, held by the relay at
-  most 10 minutes and deleted on pickup; the relay can't read them, so not collected.
-- Linked: the records hang off a random registration secret and the push token, with no account or
-  contact details. "Not linked" is our reading; declaring them linked is the safer choice if
-  unsure.
+- User content (conversations, terminal output, images, notification text, answers from
+  notification buttons, "went quiet" alerts): end-to-end encrypted or never sent to the relay; the
+  relay can't read it, so not collected.
+- Per-computer check-in times and credential hashes: operational data with no content, deleted after
+  24 hours (check-ins), 90 days idle or when notifications are turned off. No Other Data row.
+- IP addresses: only a keyed hash that rotates daily, for rate limiting; not stored otherwise.
+- No logs, analytics, crash reporting, location (App Store build), contacts or tracking.
+- Not linked: no account, name or contact details; the records hang off a random secret and the
+  push token.
 
-**Tracking:** No. `PrivacyInfo.xcprivacy` declares `NSPrivacyTracking` false.
+**Tracking:** No. `bergr/PrivacyInfo.xcprivacy` declares `NSPrivacyTracking` false and Device ID only.
 
-Note: whether an APNs token counts as a "Device ID" is a judgement call (it identifies the app
-install, not the person). Declaring it is the conservative choice and costs nothing.
+## Encryption export compliance
+
+`ITSAppUsesNonExemptEncryption` is NO (`INFOPLIST_KEY_ITSAppUsesNonExemptEncryption` in the iOS
+and Mac targets). Bergr uses only standard, published cryptography: SSH (through Citadel/swift-crypto),
+TLS, and Apple CryptoKit for end-to-end push encryption. That's exempt (standard protocols in a
+mass-market app, Category 5 Part 2 note 3 / §740.17(b)(1)); no export documentation needed.

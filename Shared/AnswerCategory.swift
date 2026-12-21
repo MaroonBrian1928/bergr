@@ -217,11 +217,12 @@ nonisolated enum RemoteAnswer {
         return helperVersion.map { $0 >= minHelperVersion } ?? true
     }
 
-    /// The body of POST /v1/answer.
+    /// The body of POST /v1/answer: {m, id, e}, e sealed (v5) with the machine's key.
     static func body(machine: String, answerID: String, choice: PushAlertKey.AnswerChoice, key: Data) -> Data? {
-        guard let sealed = PushAlertKey.sealAnswer(choice, machine: machine, answerID: answerID, key: key) else { return nil }
+        guard isAnswerID(answerID),
+              let sealed = PushAlertKey.sealAnswer(choice, machine: machine, answerID: answerID, key: key) else { return nil }
         return try? JSONSerialization.data(
-            withJSONObject: ["machine": machine, "id": answerID, "e": sealed.base64EncodedString()], options: [.sortedKeys])
+            withJSONObject: ["m": machine, "id": answerID, "e": sealed], options: [.sortedKeys])
     }
 
     // MARK: Helper versions (kept so a tap that launches the app in the background knows them)

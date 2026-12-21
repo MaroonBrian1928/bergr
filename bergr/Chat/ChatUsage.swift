@@ -77,6 +77,7 @@ struct UsageSheet: View {
     let agent: ChatAgent
     /// The machine's name, and the setup run on it over the app's own connection.
     var machine: String? = nil
+    var historyID: String? = nil
     var setUp: (() async throws -> [String])? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var copied = false
@@ -207,7 +208,7 @@ struct UsageSheet: View {
             meter(title: title, fraction: window.percent / 100,
                   detail: window.resetsAt.map { "Resets \($0.formatted(.dateTime.weekday(.abbreviated).hour().minute()))" } ?? "")
             if let machine {
-                let key = UsageHistory.key(machine: machine, agent: agent.rawValue, kind: kind)
+                let key = UsageHistory.key(machine: historyID ?? machine, agent: agent.rawValue, kind: kind)
                 if let forecast = UsageHistory.shared.forecast(key: key, window: window).sentence() {
                     Text(forecast).font(.footnote).foregroundStyle(.secondary)
                 }

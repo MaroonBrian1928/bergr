@@ -168,7 +168,7 @@ struct ChatInspector: View {
     /// A plan limit: its meter and reset, then when it runs out at this rate and its recent history
     /// (24 hours for the session, 7 days for the week).
     private func limit(_ title: String, _ window: ChatFeed.Usage.Window, kind: String) -> some View {
-        let key = UsageHistory.key(machine: machine, agent: agent.rawValue, kind: kind)
+        let key = UsageHistory.key(machine: session?.host.historyID ?? machine, agent: agent.rawValue, kind: kind)
         let range: TimeInterval = kind == "session" ? 24 * 3600 : 7 * 24 * 3600
         return VStack(alignment: .leading, spacing: 4) {
             meter(title, fraction: min(1, window.percent / 100), tint: .green)

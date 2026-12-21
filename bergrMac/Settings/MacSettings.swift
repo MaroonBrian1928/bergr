@@ -42,15 +42,18 @@ struct MacSettings: View {
 
             Form {
                 Section("Machines") {
+                    Button(hosts.hasDemo ? "Reset Demo" : "Try Demo") { hosts.resetDemo() }
                     ForEach(hosts.hosts) { host in
-                        Button { editing = host } label: {
+                        Button { if !host.isDemo { editing = host } } label: {
                             MachineRow(host: host, session: sessions.existing(host.id))
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .buttonStyle(.plain)
                     }
-                    Button("Add Machine…", systemImage: "plus") { editing = Host.new(key: keys.keys.last?.id) }
-                    Button("Pair iPhone…", systemImage: "qrcode") { pairing = true }
+                    if !hosts.isolated {
+                        Button("Add Machine…", systemImage: "plus") { editing = Host.new(key: keys.keys.last?.id) }
+                        Button("Pair iPhone…", systemImage: "qrcode") { pairing = true }
+                    }
                 }
                 // Inline, like a Mac settings pane: the keys themselves, with their actions on the
                 // row and Create / Import buttons that open sheets (no drill-down screen).
@@ -75,7 +78,7 @@ struct MacSettings: View {
                         Button("Create Key…") { creatingKey = true }
                         Button("Import Key…") { importingKey = true }
                     }
-                    .disabled(keys.unavailableReason != nil)
+                    .disabled(hosts.isolated || keys.unavailableReason != nil)
                 } header: {
                     Text("SSH Keys")
                 } footer: {

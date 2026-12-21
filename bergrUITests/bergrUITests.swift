@@ -1,6 +1,12 @@
 // Modified for Bergr, 2026, from Hirte (Apache-2.0). See the git history for all changes.
 import XCTest
 
+/// Demo addresses are local to a core. Never fall back to another machine's row.
+func demoRowID(_ address: String) -> String {
+    let machine = ["t11": "buildbox", "t12": "buildbox", "t13": "buildbox", "t21": "winbox"][address] ?? "studio"
+    return "demo-\(machine)/\(address)"
+}
+
 /// Walks through the demo machine. Set BERGR_SHOTS (TEST_RUNNER_BERGR_SHOTS for xcodebuild)
 /// to a folder to also save screenshots there, e.g. for the App Store.
 final class DemoTourTests: XCTestCase {
@@ -22,7 +28,7 @@ final class DemoTourTests: XCTestCase {
         startDemo(app)
 
         XCTAssertTrue(blockedRow(app).waitForExistence(timeout: 10), "demo spaces appear")
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "t3").firstMatch.exists)
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: demoRowID("t3")).firstMatch.exists)
         sleep(1)
         shot(app, "1-terminals")
 
@@ -68,13 +74,17 @@ final class DemoTourTests: XCTestCase {
         let fontSize = environment["BERGR_SHOT_FONT"] ?? "15"
         // The demo machine, whose agents open as chats, and nothing else.
         app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-terminal.fontSize", fontSize,
-                                "-bergr.demo", "YES"]
+                                "-bergr.demo", "YES", "-agents.grouping", "attention", "-bergr.agents.hideAfter", "0",
+                                "-terminal.chat", "YES", "-terminal.watch", "NO"]
         app.launch()
 
         // Every agent at a glance; the one that needs you sits on top.
-        let row = { (address: String) in app.descendants(matching: .any).matching(identifier: address).firstMatch }
+        let row = { (address: String) in app.descendants(matching: .any).matching(identifier: demoRowID(address)).firstMatch }
         let text = { (part: String) in app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch }
         XCTAssertTrue(row("t3").waitForExistence(timeout: 15), "the demo's agents show")
+        for address in ["t1", "t11", "t12", "t21"] {
+            XCTAssertTrue(row(address).waitForExistence(timeout: 10))
+        }
         pause(1)
         mark(marks, "start")
         pause(2.5)
@@ -85,41 +95,163 @@ final class DemoTourTests: XCTestCase {
         XCTAssertTrue(text("Dark mode toggle is ready").waitForExistence(timeout: 10))
         pause(3.5)
         shot(app, "readme-2-chat")
+        let chip = app.buttons.matching(identifier: "reply-chip").firstMatch
+        XCTAssertTrue(chip.waitForExistence(timeout: 5))
+        chip.tap()
+        pause(1)
+        app.buttons["send-button"].firstMatch.tap()
+        XCTAssertTrue(text("Simulated reply").waitForExistence(timeout: 10))
+        pause(2)
+        app.buttons["Changes"].firstMatch.tap()
+        XCTAssertTrue(text("Adds a dark mode toggle").waitForExistence(timeout: 10))
+        pause(2.5)
+        app.buttons["Done"].firstMatch.tap()
+        pause(0.8)
         back(app)
         pause(1)
 
         // The blocked one: answer it from its card.
         row("t3").tap()
-        let yes = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Yes' AND NOT label CONTAINS 'ask'")).firstMatch
+        let yes = app.buttons["answer-demo-studio/t3-1"].firstMatch
         XCTAssertTrue(yes.waitForExistence(timeout: 10), "the answer card shows")
         pause(2.5)
         shot(app, "readme-3-needs-you")
+        XCTAssertTrue(yes.label.contains("Yes"))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS './migrate --name add_order_totals'")).firstMatch.waitForExistence(timeout: 5))
         yes.tap()
-        pause(3)
+        XCTAssertTrue(text("Dangerous").waitForExistence(timeout: 15))
+        let no = app.buttons["answer-demo-studio/t3-2"].firstMatch
+        XCTAssertTrue(no.waitForExistence(timeout: 5))
+        pause(2.5)
+        XCTAssertTrue(no.label.contains("Keep table") || no.label.contains("No"))
+        no.tap()
+        XCTAssertTrue(text("live on dev either way").waitForExistence(timeout: 10))
+        pause(2)
         back(app)
         pause(1)
 
-        // Usage over the last 24 hours: each 5-hour window reads as a climb and a reset.
-        app.buttons["Settings"].firstMatch.tap()
-        let usage = app.staticTexts["Usage"].firstMatch
-        for _ in 0..<3 where !(usage.waitForExistence(timeout: 2) && usage.isHittable) { app.swipeUp() }
-        usage.tap()
-        XCTAssertTrue(text("Current session").waitForExistence(timeout: 10), "plan windows show")
-        pause(1)
-        app.buttons["24 hours"].firstMatch.tap()
-        pause(3)
-        shot(app, "readme-4-usage")
-        back(app)
-        pause(0.8)
-        if app.buttons["Done"].firstMatch.exists { app.buttons["Done"].firstMatch.tap() }
-        pause(1.2)
-
-        // Codex asks where product images should be cached.
-        XCTAssertTrue(row("t12").waitForExistence(timeout: 5))
-        row("t12").tap()
-        XCTAssertTrue(text("In Redis").waitForExistence(timeout: 10), "the question card")
-        pause(3.5)
+        // The cache branch is the demo's linked worktree. Inspect its files before answering.
+        XCTAssertTrue(text("worktree").waitForExistence(timeout: 10))
+        pause(1.5)
+        open(app, "t12")
+        let option = app.staticTexts["Shared cache"].firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 10))
+        pause(2)
         shot(app, "readme-5-codex")
+        app.buttons["Changes"].firstMatch.tap()
+        XCTAssertTrue(text("feature/cache-images").waitForExistence(timeout: 10))
+        pause(2.5)
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(option.waitForExistence(timeout: 5))
+        option.tap()
+        XCTAssertTrue(text("Product images are cached now").waitForExistence(timeout: 15))
+        pause(2)
+        back(app)
+        pause(1)
+
+        open(app, "t11")
+        XCTAssertTrue(text("Database 18.1").waitForExistence(timeout: 45))
+        pause(2.5)
+        back(app)
+        pause(1)
+        open(app, "t21")
+        XCTAssertTrue(text("50 runs in a row pass").waitForExistence(timeout: 10))
+        pause(2.5)
+        back(app)
+        pause(1)
+
+        app.buttons["New Session"].firstMatch.tap()
+        XCTAssertTrue(text("Not available in the demo").waitForExistence(timeout: 5))
+        pause(2)
+        app.buttons["Cancel"].firstMatch.tap()
+        pause(1)
+
+        // Show all three machines in Settings, then the two plan windows and their history.
+        app.buttons["Settings"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Reset Demo"].firstMatch.waitForExistence(timeout: 5))
+        pause(2.5)
+        let usage = app.staticTexts["Usage"].firstMatch
+        for _ in 0..<3 where !(usage.exists && usage.isHittable) { app.swipeUp() }
+        usage.tap()
+        XCTAssertTrue(text("Current session").waitForExistence(timeout: 10))
+        pause(2)
+        shot(app, "readme-4-usage")
+        app.buttons["7 days"].firstMatch.tap()
+        pause(2.5)
+        // The Agents bar remains accessible behind the Settings sheet.
+        app.navigationBars["Usage"].buttons["BackButton"].tap()
+        let settingsDone = app.navigationBars["Settings"].buttons["Done"]
+        XCTAssertTrue(settingsDone.waitForExistence(timeout: 5))
+        pause(1)
+        settingsDone.tap()
+        pause(1)
+
+        // Return to studio before switching to the per-machine terminal list.
+        open(app, "t1")
+        pause(1)
+        back(app)
+        pause(1)
+        app.buttons["Machines"].firstMatch.tap()
+        let terminals = app.buttons["Terminals"].firstMatch
+        XCTAssertTrue(terminals.waitForExistence(timeout: 5))
+        let title = app.navigationBars.buttons.matching(NSPredicate(format: "label BEGINSWITH 'studio'")).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        title.tap()
+        let manage = app.buttons["Manage Machines…"].firstMatch
+        XCTAssertTrue(manage.waitForExistence(timeout: 5))
+        pause(1)
+        manage.tap()
+        XCTAssertTrue(app.navigationBars["Machines"].waitForExistence(timeout: 5))
+        pause(2)
+        app.buttons["Done"].firstMatch.tap()
+        pause(1)
+        terminals.tap()
+        pause(2)
+        let screen = app.descendants(matching: .any)["terminal-screen"].firstMatch
+        func openTerminal(_ address: String) {
+            let terminal = row(address)
+            XCTAssertTrue(terminal.waitForExistence(timeout: 5), "Missing terminal row \(address)")
+            terminal.tap()
+            XCTAssertTrue(screen.waitForExistence(timeout: 10), "Selecting \(address) should open the terminal")
+        }
+        openTerminal("t4")
+        let preview = app.buttons["Preview Page"].firstMatch
+        XCTAssertTrue(preview.waitForExistence(timeout: 10))
+        pause(2)
+        preview.tap()
+        XCTAssertTrue(text("Not available in the demo").waitForExistence(timeout: 5))
+        pause(2)
+        app.buttons["Done"].firstMatch.tap()
+        pause(0.8)
+        back(app)
+        pause(1)
+        openTerminal("t5")
+        let keyboard = app.buttons["Show Keyboard"].firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        keyboard.tap()
+        let hint = app.buttons["Continue"].firstMatch
+        if hint.waitForExistence(timeout: 1) { hint.tap() }
+        app.typeText("git status\n")
+        pause(2)
+        app.buttons["Hide Keyboard"].firstMatch.tap()
+        back(app)
+        pause(1)
+        openTerminal("t2")
+        pause(4)
+        back(app)
+        pause(1)
+        XCTAssertTrue(terminals.waitForExistence(timeout: 5), "Back returns to the machine's terminal list")
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
+        let settings = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        let reset = app.buttons["Reset Demo"].firstMatch
+        XCTAssertTrue(reset.waitForExistence(timeout: 5))
+        pause(1)
+        reset.tap()
+        XCTAssertTrue(row("t3").waitForExistence(timeout: 10), "Reset restores the studio agent")
+        XCTAssertTrue(row("t3").label.contains("Run the database migration?"))
+        pause(2)
         mark(marks, "end")
     }
 
@@ -131,7 +263,8 @@ final class DemoTourTests: XCTestCase {
         let environment = ProcessInfo.processInfo.environment
         guard let name = environment["BERGR_DEVICE_VIDEO"] else { throw XCTSkip("BERGR_DEVICE_VIDEO is not set") }
         let app = XCUIApplication()
-        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-bergr.demo", "YES", "-bergr.record", name]
+        app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-bergr.demo", "YES", "-bergr.record", name,
+                                "-terminal.chat", "YES", "-terminal.watch", "NO", "-agents.grouping", "attention"]
         if let fontSize = environment["BERGR_SHOT_FONT"] { app.launchArguments += ["-terminal.fontSize", fontSize] }
         app.launch()
         allowScreenRecording(app)
@@ -146,13 +279,15 @@ final class DemoTourTests: XCTestCase {
         // The blocked one: answer in a tap and watch it go.
         open(app, "t3")
         pause(2.5)
-        let yes = app.buttons.matching(NSPredicate(format: "label ENDSWITH 'Yes'")).firstMatch
+        let yes = app.buttons["answer-demo-studio/t3-1"].firstMatch
         XCTAssertTrue(yes.waitForExistence(timeout: 5), "the answer card shows")
+        XCTAssertTrue(yes.label.contains("Yes"))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS './migrate --name add_order_totals'")).firstMatch.waitForExistence(timeout: 5))
         yes.tap()
         pause(5)
         backIfStacked(app)
 
-        // A real terminal: type, then pinch to zoom.
+        // A simulated shell: type, then pinch to zoom.
         open(app, "t5")
         pause(1)
         app.buttons["Show Keyboard"].tap()
@@ -280,7 +415,7 @@ final class DemoTourTests: XCTestCase {
         app.launch()
         startDemo(app)
         app.buttons["Terminals"].tap()
-        let row = app.descendants(matching: .any).matching(identifier: "t5").firstMatch
+        let row = app.descendants(matching: .any).matching(identifier: demoRowID("t5")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         row.press(forDuration: 1.2)
         XCTAssertTrue(app.buttons["Copy Address"].waitForExistence(timeout: 5), "the menu opens")
@@ -315,8 +450,8 @@ final class DemoTourTests: XCTestCase {
         startDemo(app)
         // Not a launch argument: those win over what the app saves, so switching wouldn't stick.
         app.buttons["Agents"].tap()
-        let shell = app.descendants(matching: .any).matching(identifier: "t5").firstMatch
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "t3").firstMatch.exists, "the blocked agent")
+        let shell = app.descendants(matching: .any).matching(identifier: demoRowID("t5")).firstMatch
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: demoRowID("t3")).firstMatch.exists, "the blocked agent")
         XCTAssertFalse(shell.exists, "the shell is not an agent")
         shot(app, "view-agents")
         app.buttons["Terminals"].tap()
@@ -324,7 +459,7 @@ final class DemoTourTests: XCTestCase {
         shot(app, "view-terminals")
         // Finished terminals are in a section of their own at the bottom, collapsed at first
         // (the simulator may remember it open from an earlier run).
-        let backup = app.descendants(matching: .any).matching(identifier: "t7").firstMatch
+        let backup = app.descendants(matching: .any).matching(identifier: demoRowID("t7")).firstMatch
         let finished = app.staticTexts["Finished"]
         let list = app.collectionViews.firstMatch
         for _ in 0..<4 where !(finished.exists && finished.isHittable) { list.swipeUp() }
@@ -336,7 +471,7 @@ final class DemoTourTests: XCTestCase {
         sleep(1)
         XCTAssertFalse(backup.exists, "collapsing it hides the finished backup")
         app.buttons["Agents"].tap()
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "t3").firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: demoRowID("t3")).firstMatch.waitForExistence(timeout: 5))
     }
 
     /// Agents are grouped by status, "Needs you" first; done means unread (herdr's shared
@@ -353,7 +488,7 @@ final class DemoTourTests: XCTestCase {
         for state in ["needsYou", "done", "working"] {
             XCTAssertTrue(section(state).waitForExistence(timeout: 5), "a \(state) section")
         }
-        let upgrade = app.descendants(matching: .any).matching(identifier: "t1").firstMatch
+        let upgrade = app.descendants(matching: .any).matching(identifier: demoRowID("t1")).firstMatch
         XCTAssertTrue(upgrade.exists, "the unread dark mode turn is under Done")
         XCTAssertLessThan(blockedRow(app).frame.minY, upgrade.frame.minY, "what needs you comes first")
         shot(app, "status-0-agents")
@@ -396,7 +531,7 @@ final class DemoTourTests: XCTestCase {
         app.launch()
         startDemo(app)
         app.buttons["Terminals"].tap()
-        let backup = app.descendants(matching: .any).matching(identifier: "t7").firstMatch
+        let backup = app.descendants(matching: .any).matching(identifier: demoRowID("t7")).firstMatch
         let finished = app.staticTexts["Finished"]
         let list = app.collectionViews.firstMatch
         for _ in 0..<4 where !(finished.exists && finished.isHittable) { list.swipeUp() }
@@ -424,7 +559,7 @@ final class DemoTourTests: XCTestCase {
         app.launch()
         startDemo(app)
         app.buttons["Terminals"].tap()
-        let infra = app.descendants(matching: .any).matching(identifier: "t5").firstMatch
+        let infra = app.descendants(matching: .any).matching(identifier: demoRowID("t5")).firstMatch
         let list = app.collectionViews.firstMatch
         for _ in 0..<4 where !(infra.exists && infra.isHittable) { list.swipeUp() }
         XCTAssertTrue(infra.isHittable, "scrolled down to the last terminal")
@@ -520,7 +655,7 @@ final class DemoTourTests: XCTestCase {
     /// A fresh install offers the demo in its empty state; later launches open on the last machine.
     /// The demo's blocked agent: listed in both views, so the list is on screen when it is.
     private func blockedRow(_ app: XCUIApplication) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: "t3").firstMatch
+        app.descendants(matching: .any).matching(identifier: demoRowID("t3")).firstMatch
     }
 
     @MainActor
@@ -542,10 +677,15 @@ final class DemoTourTests: XCTestCase {
 
     @MainActor
     private func open(_ app: XCUIApplication, _ address: String) {
-        // Rows carry their terminal's address as identifier (the address itself isn't shown).
+        // Match the simulated machine as well as the address.
         // The agents view lists only agents; anything else is in the terminals view.
-        let row = app.descendants(matching: .any).matching(identifier: address).firstMatch
-        if !row.waitForExistence(timeout: 3) { app.buttons["Terminals"].tap() }
+        let row = app.descendants(matching: .any).matching(identifier: demoRowID(address)).firstMatch
+        if !row.waitForExistence(timeout: 2) {
+            if app.buttons["Machines"].firstMatch.exists { app.buttons["Machines"].firstMatch.tap() }
+            let terminals = app.buttons["Terminals"].firstMatch
+            XCTAssertTrue(terminals.waitForExistence(timeout: 5))
+            terminals.tap()
+        }
         XCTAssertTrue(row.waitForExistence(timeout: 5), "\(address) is listed")
         row.tap()
     }

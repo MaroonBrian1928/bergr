@@ -247,7 +247,11 @@ struct ToolSummaryStoreTests {
         defer { try? FileManager.default.removeItem(at: url) }
         let first = ToolOutputSummaries(writer: FakeWriter(reply: "Fix padding and rerun tests"), store: url)
         await first.requestSteps(id: "s", titles: ["a", "b"])
-        try await Task.sleep(for: .seconds(1.5))
+        // The store is written about a second later, on the main actor: wait for it, not a fixed
+        // time (a busy main actor during the full run made 1.5 s too short).
+        for _ in 0..<100 where !((try? String(contentsOf: url, encoding: .utf8))?.contains("Fix padding") ?? false) {
+            try await Task.sleep(for: .milliseconds(100))
+        }
         let writer = FakeWriter(reply: "should not be asked")
         let second = ToolOutputSummaries(writer: writer, store: url)
         #expect(second.summary(for: "s") == "Fix padding and rerun tests")
@@ -290,6 +294,41 @@ struct LimitMessageTests {
         let codex = try #require(ScheduledSend.resetFromMessage("You've hit your usage limit. Try again at 3:05 PM.", now: now))
         #expect(codex > now)
         #expect(ScheduledSend.resetFromMessage("The build resets at 3pm", now: now) == nil)
+        // A reply quoting another tool's limit error isn't the agent's own notice.
+        #expect(ScheduledSend.resetFromMessage("Codex stopped: \"You've hit your usage limit. Try again at 9:56 PM.\" I'll finish the rest.", now: now) == nil)
+        #expect(ScheduledSend.resetFromMessage("Done.\nYou've hit your usage limit. Try again at 9:56 PM.", now: now) == nil)
+    }
+}
+
+struct NamedVideoTests {
+    @Test func findsVideoPathsInAMessage() {
+        let text = "Recorded /tmp/a/tour.mp4 and `~/rec/b.MOV`, also …/x/c.m4v and /tmp/d.m4v"
+        #expect(FileLoader.videoPaths(in: text) == ["/tmp/a/tour.mp4", "~/rec/b.MOV", "/tmp/d.m4v"])
+        #expect(FileLoader.videoPaths(in: "a picture /tmp/x.png").isEmpty)
+    }
+
+    @Test func pathTravelsAsAQuotedArgument() {
+        let command = FileLoader.posixVideoCommand("/tmp/my clip's \"x\".mp4")
+        #expect(command.hasSuffix(#" sh '/tmp/my clip'\''s "x".mp4'"#))
+    }
+
+    @Test func parsesTheHelpersAnswers() {
+        let mp4 = Data([0, 0, 0, 0x18]) + Data("ftypisom".utf8) + Data([1, 2])
+        #expect(FileLoader.parseVideo("BERGR:ok\n" + mp4.base64EncodedString()) == .ok(mp4))
+        #expect(FileLoader.parseVideo("BERGR:ok\n" + Data("hello world!".utf8).base64EncodedString()) == .other(.notVideo))
+        #expect(FileLoader.parseVideo("BERGR:notvideo\n") == .other(.notVideo))
+        #expect(FileLoader.parseVideo("BERGR:toobig\n") == .other(.tooBig))
+        #expect(FileLoader.parseVideo("BERGR:notfound me@box /tmp/a.mp4\n") == .other(.notFoundAt("me@box /tmp/a.mp4")))
+    }
+
+    @Test func heicIsAnImageButMP4IsNot() {
+        let heic = Data([0, 0, 0, 0x18]) + Data("ftypheic".utf8)
+        let mp4 = Data([0, 0, 0, 0x18]) + Data("ftypmp42".utf8)
+        #expect(FileLoader.isHEIC(heic))
+        #expect(!FileLoader.isHEIC(mp4))
+        #expect(FileLoader.parseImage("BERGR:ok\n" + mp4.base64EncodedString()) == .notImage)
+        #expect(FileLoader.parseImage("BERGR:ok\n" + heic.base64EncodedString()) == .image(heic))
+        #expect(FileLoader.posixImageCommand("/x").contains("????????667479706d696631*"))
     }
 }
 

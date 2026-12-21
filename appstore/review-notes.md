@@ -8,41 +8,48 @@ Bergr is a client for herdr, an open-source tool that runs AI coding agents (suc
 Codex and Antigravity) on a developer's own computers. Bergr connects to those computers over SSH to
 show the agents and their conversations. It has no account and no server of its own for content.
 
-You don't need a server or an account to review it: Bergr has a built-in demo with three demo
-machines and five agents. Everything in it is simulated on the device; nothing connects to the internet.
+No server or account is needed to review Bergr. The three demo machines, their terminals and five
+conversations run locally from scripts. They make no SSH connections. If you have already added
+real machines, those connections and enabled notifications can still operate. Other app features,
+including purchases and update checks, may use the network.
 
-1. Launch Bergr and tap **Try the Demo** on the first screen (the empty Agents list).
-2. The Agents list shows agents on three machines: two **Need you**, one is working, one has
-   finished, one is idle.
-3. Open **Add a dark mode toggle** (finished): a Claude conversation as a chat. Each group of tool
-   steps has a one-line summary, one test run failed and was fixed, and suggested replies sit above
-   the reply field. Drag the conversation left to see when each message was sent. The ± button shows
-   the files the agent changed; the gauge shows usage (context, plan limits, a 24-hour chart).
-4. Open **Run the database migration?**: Claude asks for permission. Tap **Yes**; the next step is a
-   command that drops a table, which Bergr marks as dangerous with a one-sentence explanation.
-5. Open **Where should product images be cached?**: Codex asks a question shown as a card, with a
-   recommended option and a field to answer in your own words. Tap an option, or type a reply.
-6. The terminal button at the top of any chat shows the agent's real terminal underneath the chat.
+1. Tap **Try the Demo** on the empty Agents list, or **Settings → Try Demo**. Use **Reset Demo**
+   in Settings to replay the examples. Demo machines disappear when the app process ends.
+2. Open **Add a dark mode toggle** to see a Claude conversation. Expand a tool group to see the
+   failed test and its fix. Drag left for timestamps. Open Changes for the diff and Usage for plan
+   limits and history. The terminal button shows the simulated terminal behind the chat.
+3. Open **Run the database migration?** and tap **Yes**. Bergr flags the next command as dangerous
+   and explains that it would delete a table. Tap **No** to keep the table.
+4. Open **Where should product images be cached?** on the linked worktree. Pick a Codex answer or
+   type your own. The other Codex chat shows a database upgrade. Open **Fix flaky checkout test**
+   for the Antigravity example on a simulated Windows machine.
+5. In **Machines**, choose **studio** and **Terminals**. Try `git status` in the shell or watch
+   tests stream. New Terminal can start a simulated shell or agent.
 
-The one-line summaries and suggested replies come from Apple's on-device model on real machines; in
-the demo they are fixed text, so they show even without Apple Intelligence.
+Demo replies, summaries, suggestions and usage are scripted. Real summaries and suggestions use
+Apple's on-device model when available. New Session, creating worktrees, web previews, Hand Off
+and transcript search require a real machine. Settings offers **Send Sample Notification** with
+system permission. Remote alerts require a real machine and the helper.
 
-With only the demo machine added, leaving the app shows the demo's agents in a Live Activity on the
-Lock Screen. Notifications need a real computer running herdr and Bergr's helper, so they can't be
-shown in the demo. Both are optional.
+About the helper: when the user turns on notifications for one of their own computers, Bergr installs
+a small Python script there over the SSH connection the user set up (a per-user background service;
+nothing system-wide, no root). It watches the herdr agents on that computer and sends end-to-end
+encrypted alerts through Bergr's push relay to the user's device, and picks up answers given from
+notification buttons. Turning notifications off for a computer uninstalls it. Bergr runs nothing on a
+computer the user hasn't added and signed in to.
 
 Tips: Settings → Support Bergr offers three optional tips (consumable in-app purchases). They
 unlock nothing; every feature is free without them.
 
-About location: Settings → When Bergr isn't open → "Updates come from" offers "Bergr stays running".
-Only when the user picks it, Bergr asks for "Always" location access and runs a low-accuracy location
-session, solely so iOS keeps the app running and its SSH connections to the user's computers open.
-That lets Bergr show an agent's question on the Live Activity with buttons to answer it. The location
-is never stored, shown or sent anywhere. Settings and the permission prompt both say this. The default,
-"Helpers on your computers", uses no location at all.
-
 The app names Claude, Codex and Antigravity only to say which agents it works with. It is not
 affiliated with Anthropic, OpenAI or Google (stated in Settings → About and in the description).
+
+Encryption: the app uses only standard cryptography (SSH, TLS, CryptoKit) and is exempt;
+`ITSAppUsesNonExemptEncryption` is NO (see app-privacy.md).
+
+Age rating: answer **Unrestricted Web Access: Yes**, to be safe. Bergr has an in-app browser, but it
+only opens local previews (ports on the user's own computer forwarded over SSH, e.g. a dev server);
+any other link opens in Safari.
 
 Bergr is open source (https://github.com/MaroonBrian1928/bergr), based on Hirte under the Apache
 License 2.0.

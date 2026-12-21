@@ -57,7 +57,7 @@ final class UsageAlertTracker {
         }
         var order: [String] = []
         var candidates: [String: Candidate] = [:]
-        for reading in readings {
+        for reading in readings where !reading.simulated {
             guard reading.running, let usage = reading.usage else { continue }
             let observed = usage.observedAt?.timeIntervalSince1970
             if reading.agent == .codex {
@@ -90,7 +90,7 @@ final class UsageAlertTracker {
             guard candidate.window.percent >= Self.threshold, fired[key] == nil else { continue }
             fired[key] = candidate.window.resetsAt!.timeIntervalSince1970
             let suffix = history.flatMap { history -> String? in
-                let historyKey = UsageHistory.key(machine: candidate.reading.machine,
+                let historyKey = UsageHistory.key(machine: candidate.reading.historyID,
                                                   agent: candidate.reading.agent.rawValue, kind: candidate.kind)
                 return history.forecast(key: historyKey, window: candidate.window, now: now).alertSuffix(now: now)
             }
@@ -129,7 +129,7 @@ final class ContextAlertTracker {
     func alerts(for readings: [UsageReading]) -> [ContextAlert] {
         var alerts: [ContextAlert] = []
         var seen = Set<String>()
-        for reading in readings {
+        for reading in readings where !reading.simulated {
             seen.insert(reading.id)
             guard let fraction = reading.usage?.fraction else { continue }
             let isArmed = armed[reading.id] ?? true
@@ -235,19 +235,21 @@ struct UsageAlertsHost: View {
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        Color.clear
-            // Not the demo machines: their made-up numbers never alert, reach the widget or the saved history.
-            .modifier(UsageAlertsModifier(readings: UsageReadings.readings(hosts: hosts.hosts.filter { !$0.isDemo }, sessions: sessions)))
-            .accessibilityHidden(true)
-            // While the app is active, read working agents without an open chat now and then; the
-            // probe itself keeps each agent to one read per five minutes.
-            .task(id: scenePhase == .active) {
-                guard scenePhase == .active else { return }
-                while !Task.isCancelled {
-                    await UsageProbe.shared.refresh(UsageReadings.targets(hosts: hosts.hosts, sessions: sessions),
-                                                    minAge: UsageProbe.pollInterval, onlyWorking: true)
-                    try? await Task.sleep(for: .seconds(30))
+        if !hosts.isolated {
+            Color.clear
+                // Not the demo machines: their made-up numbers never alert, reach the widget or the saved history.
+                .modifier(UsageAlertsModifier(readings: UsageReadings.readings(hosts: hosts.hosts.filter { !$0.isDemo }, sessions: sessions)))
+                .accessibilityHidden(true)
+                // While the app is active, read working agents without an open chat now and then; the
+                // probe itself keeps each agent to one read per five minutes.
+                .task(id: scenePhase == .active) {
+                    guard scenePhase == .active else { return }
+                    while !Task.isCancelled {
+                        await UsageProbe.shared.refresh(UsageReadings.targets(hosts: hosts.hosts, sessions: sessions),
+                                                        minAge: UsageProbe.pollInterval, onlyWorking: true)
+                        try? await Task.sleep(for: .seconds(30))
+                    }
                 }
-            }
+        }
     }
 }

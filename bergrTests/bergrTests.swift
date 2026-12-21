@@ -44,6 +44,88 @@ struct HostTests {
         #expect(hosts.first?.isDemo == false)
     }
 
+    @Test func isolatedLaunchIgnoresSharedHostsAndCredentials() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let real = Host(name: "studio", target: SSHTarget(host: "example.invalid", username: "demo"))
+        let original = try JSONEncoder().encode([real])
+        defaults.set(original, forKey: SharedSettings.hostsKey)
+        let store = HostStore(defaults: defaults, isolated: true) { _ in Issue.record("Revoked a credential") }
+        store.save(real)
+        store.reload()
+        #expect(store.hosts.count == 3 && store.hosts.allSatisfy(\.isDemo))
+        #expect(store.hosts.first?.rowID("t3") != real.rowID("t3"))
+        let sessions = SessionStore(isolated: true)
+        let session = sessions.session(for: try #require(store.hosts.first))
+        #expect(sessions.canRecordDemo(hosts: store))
+        #expect(!SessionStore(isolated: false).canRecordDemo(hosts: store))
+        #expect(!sessions.canRecordDemo(hosts: HostStore(defaults: defaults)))
+        let keys = KeyLibrary(isolated: true)
+        #expect(keys.keys.isEmpty)
+        #expect(keys.generate(label: "demo", requireBiometry: false) == nil)
+        let push = PushRegistration(isolated: true)
+        push.run(sessions: sessions) { Issue.record("Demo migrated Keychain credentials") }
+        PushRegistration(isolated: false).run(sessions: sessions) { Issue.record("Demo sessions reached push startup") }
+        push.didRegister(token: Data([1]))
+        await push.checkHelper(on: session)
+        let heard = await PushRegistration.fetchHeard(secret: "sample", isolated: true, get: { _ in
+            Issue.record("Demo contacted the relay")
+            return nil
+        })
+        #expect(heard == nil)
+        #expect(push.sessions == nil && push.deviceToken == nil && push.relaySecret == nil)
+        #expect(!push.enabled && push.helperState.isEmpty)
+        store.resetDemo()
+        #expect(store.hosts.allSatisfy { $0.id != session.host.id })
+        #expect(defaults.data(forKey: SharedSettings.hostsKey) == original)
+    }
+
+    @Test func mixedHostsKeepHistoryAndRestorationSeparate() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var revoked: [UUID] = []
+        let store = HostStore(defaults: defaults) { revoked.append($0) }
+        let real = Host(name: "studio", target: SSHTarget(host: "example.invalid", username: "demo"))
+        store.save(real)
+        let demo = store.addDemo()
+        let sessions = SessionStore(isolated: false)
+        _ = sessions.session(for: demo)
+        #expect(LiveActivityController.realMachines(in: sessions).isEmpty)
+        _ = sessions.session(for: real)
+        #expect(LiveActivityController.realMachines(in: sessions).map(\.host) == [real.id])
+        DemoChat.seed(machine: demo.historyID)
+        func points(_ host: Host) -> [UsageHistory.Entry] {
+            UsageHistory.shared.entries(key: UsageHistory.key(machine: host.historyID, agent: "claude", kind: "session"), since: .distantPast)
+        }
+        #expect(!points(demo).isEmpty && points(real).isEmpty)
+        let simulated = UsageReading(id: demo.rowID("t1"), machine: demo.name, agent: .claude,
+                                     running: true, usage: DemoChat.usage(address: "t1", agent: .claude),
+                                     hostKey: demo.historyID)
+        let history = UsageHistory(url: nil)
+        #expect(!history.record([simulated]))
+        #expect(UsageSnapshot.make(readings: [simulated], history: history).windows.isEmpty)
+        var collision = real
+        collision.id = demo.id
+        let imported = MachinesExport(machines: [collision], hostKeys: [:])
+        #expect(imported.apply(to: store, knownKeys: [], fallbackKey: nil, defaults: defaults) == 0)
+        defaults.set(real.id.uuidString, forKey: "selectedHost")
+        let pane = RootView.Pane(host: real.id, address: "t3")
+        defaults.set(try JSONEncoder().encode(pane), forKey: "openPane")
+        #expect(RootView.restoredPane(store: HostStore(defaults: defaults), defaults: defaults) == pane)
+        let saved = try #require(defaults.data(forKey: SharedSettings.hostsKey))
+        defaults.set(try JSONEncoder().encode([real, Host.makeDemo()]), forKey: SharedSettings.hostsKey)
+        store.reload()
+        #expect(store.hosts.filter(\.isDemo).map(\.id).first == demo.id)
+        defaults.set(saved, forKey: SharedSettings.hostsKey)
+        store.delete(at: [1])
+        #expect(revoked.isEmpty && points(demo).isEmpty)
+        store.delete(at: [0])
+        #expect(revoked == [real.id])
+        #expect(RootView.restoredPane(store: store, defaults: defaults) == nil)
+    }
+
     @Test func storePersistsAndAddsTheDemoOnce() throws {
         let suite = "bergrTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -54,7 +136,10 @@ struct HostTests {
         let demo = store.addDemo()
         #expect(store.addDemo().id == demo.id)
 
-        // This build has no demo machine: a saved one is dropped on the next load.
+        let data = try #require(defaults.data(forKey: SharedSettings.hostsKey))
+        #expect(try JSONDecoder().decode([Host].self, from: data).map(\.name) == ["Mini"])
+        store.reload()
+        #expect(store.hosts.count == 4)
         let reloaded = HostStore(defaults: defaults)
         #expect(reloaded.hosts.map(\.name) == ["Mini"])
         #expect(!reloaded.hasDemo)

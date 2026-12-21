@@ -44,18 +44,41 @@ struct WorktreesTests {
                 == "for p in '/a' '/a-2'; do [ -e \"$p\" ] && printf '%s\\n' \"$p\"; done; true")
     }
 
-    @Test func commandsWindows() {
-        #expect(Worktrees.addCommand(folder: "C:\\src\\app", branch: "bergr/x", path: "C:\\src\\app-bergr-x", windows: true)
-                == #"cmd /d /s /c "git -C "C:\src\app" worktree add -b bergr/x "C:\src\app-bergr-x" 2>&1 && echo __BERGR_OK__""#)
-        #expect(Worktrees.removeCommand(repo: "C:\\src\\app", path: "C:\\src\\w", windows: true)
-                == #"cmd /d /s /c "git -C "C:\src\app" worktree remove "C:\src\w" 2>&1 && echo __BERGR_OK__""#)
-        #expect(Worktrees.branchCommand(cwd: "C:\\src\\app", windows: true)
-                == #"cmd /d /s /c "git -C "C:\src\app" rev-parse --abbrev-ref HEAD --git-dir --git-common-dir 2>nul""#)
-        #expect(Worktrees.existsCommand(paths: ["C:\\a", "C:\\a-2"], windows: true)
-                == #"cmd /d /s /c "if exist "C:\a" echo C:\a & if exist "C:\a-2" echo C:\a-2""#)
+    /// The PowerShell script inside a Windows command.
+    private func decoded(_ command: String) throws -> String {
+        let prefix = "powershell -NoProfile -NonInteractive -EncodedCommand "
+        #expect(command.hasPrefix(prefix))
+        let data = try #require(Data(base64Encoded: String(command.dropFirst(prefix.count))))
+        let units = stride(from: 0, to: data.count, by: 2).map { UInt16(data[$0]) | UInt16(data[$0 + 1]) << 8 }
+        return String(decoding: units, as: UTF16.self)
     }
 
-    @Test func subfolderOfRepo() {
+    @Test func commandsWindows() throws {
+        let add = try decoded(Worktrees.addCommand(folder: "C:\\src\\app", branch: "bergr/x", path: "C:\\src\\app-bergr-x", windows: true))
+        #expect(add.contains("worktree add -b $a[1] -- $a[2]"))
+        #expect(add.contains("'" + Data("C:\\src\\app-bergr-x".utf8).base64EncodedString() + "'"))
+        #expect(add.contains("__BERGR_OK__"))
+        #expect(try decoded(Worktrees.removeCommand(repo: "C:\\r", path: "C:\\w", windows: true)).contains("worktree remove -- $a[1]"))
+        #expect(try decoded(Worktrees.branchCommand(cwd: "C:\\r", windows: true)).contains("rev-parse --abbrev-ref HEAD"))
+        #expect(try decoded(Worktrees.existsCommand(paths: ["C:\\a"], windows: true)).contains("Test-Path -LiteralPath $p"))
+    }
+
+    /// A path never reaches the command as text: `" & calc & "` can't break out.
+    @Test func windowsPathsAreDataOnly() throws {
+        let evil = "C:\\x\" & calc & echo \"y"
+        for command in [Worktrees.existsCommand(paths: [evil], windows: true),
+                        Worktrees.addCommand(folder: evil, branch: "b", path: evil, windows: true),
+                        Worktrees.removeCommand(repo: evil, path: evil, windows: true),
+                        Worktrees.branchCommand(cwd: evil, windows: true),
+                        Worktrees.toplevelCommand(cwd: evil, windows: true)] {
+            #expect(!command.contains("calc"))
+            let script = try decoded(command)
+            #expect(!script.contains("calc"))
+            #expect(!script.contains("cmd "))
+        }
+    }
+
+    @Test func subfolderOfRepo() throws {
         // POSIX: the worktree goes beside the repo root, never inside it.
         #expect(Worktrees.parseToplevel("/h/src/app\n", windows: false) == "/h/src/app")
         #expect(Worktrees.parseToplevel("fatal: not a git repository\n", windows: false) == nil)
@@ -79,8 +102,7 @@ struct WorktreesTests {
         #expect(wbase == "C:\\src\\app-bergr-x")
         let wpath = Worktrees.choosePath(base: wbase, existing: [wbase])
         #expect(Worktrees.startFolder(worktree: wpath, relative: "pkg/core", windows: true) == "C:\\src\\app-bergr-x-2\\pkg\\core")
-        #expect(Worktrees.toplevelCommand(cwd: "C:\\src\\app\\pkg", windows: true)
-                == #"cmd /d /s /c "git -C "C:\src\app\pkg" rev-parse --show-toplevel 2>nul""#)
+        #expect(try decoded(Worktrees.toplevelCommand(cwd: "C:\\src\\app\\pkg", windows: true)).contains("rev-parse --show-toplevel"))
     }
 
     @Test func resultMarker() {

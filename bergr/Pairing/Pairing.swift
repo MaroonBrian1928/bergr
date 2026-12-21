@@ -110,7 +110,14 @@ struct PairingOffer {
     var expires: Date { created.addingTimeInterval(Pairing.lifetime) }
     func isExpired(now: Date = .now) -> Bool { now >= expires }
 
-    var mailboxURL: URL? { payload.relayURL?.appending(path: "pair/\(payload.token)") }
+    /// GET /v1/pair with "Authorization: Pair <token>" (the token never goes in a URL).
+    var mailboxRequest: URLRequest? {
+        guard let url = payload.relayURL?.appending(path: "v1/pair") else { return nil }
+        var request = URLRequest(url: url)
+        request.setValue("Pair \(payload.token)", forHTTPHeaderField: "Authorization")
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        return request
+    }
 
     /// The phone's public key line, from what it left in the mailbox.
     func open(_ sealed: String) throws -> String {
@@ -299,8 +306,9 @@ enum PairingClient {
     static func request(line: String, payload: PairingPayload) throws -> URLRequest {
         guard let key = payload.macPublicKey, let relay = payload.relayURL else { throw PairingError.invalid("key") }
         let sealed = try PairingSeal.seal(Data(line.utf8), to: key, token: payload.token)
-        var request = URLRequest(url: relay.appending(path: "pair/\(payload.token)"))
+        var request = URLRequest(url: relay.appending(path: "v1/pair"))
         request.httpMethod = "POST"
+        request.setValue("Pair \(payload.token)", forHTTPHeaderField: "Authorization")
         request.setValue("text/plain", forHTTPHeaderField: "content-type")
         request.httpBody = Data(sealed.utf8)
         return request

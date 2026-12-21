@@ -31,11 +31,16 @@ final class KeyLibrary {
     private let load: @MainActor (UUID, LAContext?) throws -> SigningKey
     private let waitUntilActive: @MainActor () async throws -> Void
 
-    init(store: KeyStore = KeyStore()) {
+    private let isolated: Bool
+
+    init(store supplied: KeyStore? = nil, isolated: Bool = debugFlag("bergr.demo")) {
+        let store = supplied ?? (isolated ? KeyStore(storage: InMemoryKeyStorage()) : KeyStore())
+        self.isolated = isolated
         self.store = store
         self.authorize = Self.authorizeKey
         self.load = { try store.signingKey(for: $0, authenticationContext: $1) }
         self.waitUntilActive = Self.waitForActivation
+        guard !isolated else { return }
         reload()
         #if os(iOS)
         // The other build on this phone shares the keys and may have added one meanwhile.
@@ -51,6 +56,7 @@ final class KeyLibrary {
         load: @escaping @MainActor (UUID, LAContext?) throws -> SigningKey,
         waitUntilActive: @escaping @MainActor () async throws -> Void = {}
     ) {
+        self.isolated = false
         self.store = KeyStore()
         self.authorize = authorize
         self.load = load
@@ -65,6 +71,7 @@ final class KeyLibrary {
 
     @discardableResult
     func generate(label: String, requireBiometry: Bool) -> SSHKeyInfo? {
+        guard !isolated else { return nil }
         do {
             let info = try store.generateKey(label: label, requireBiometry: requireBiometry)
             reload()
@@ -77,6 +84,7 @@ final class KeyLibrary {
 
     /// Parses and stores a pasted or picked private key. Returns an error message on failure.
     func importKey(text: String, label: String) -> String? {
+        guard !isolated else { return "Not available in the demo" }
         do {
             let parsed = try PrivateKeyImporter.parse(text)
             try store.importKey(parsed, label: label)
@@ -91,7 +99,7 @@ final class KeyLibrary {
     /// Private keys found in `~/.ssh` (Mac only: elsewhere there is nothing to read).
     func discoverSSHFolder() -> [DiscoveredKey] {
         #if os(macOS)
-        SSHFolder.discover()
+        isolated ? [] : SSHFolder.discover()
         #else
         []
         #endif
@@ -99,6 +107,7 @@ final class KeyLibrary {
 
     /// Imports one file from `~/.ssh`. Returns an error message on failure.
     func importFile(_ url: URL, label: String = "") -> String? {
+        guard !isolated else { return "Not available in the demo" }
         do {
             return importKey(text: try SSHFolder.read(url), label: label)
         } catch {
@@ -116,6 +125,7 @@ final class KeyLibrary {
     }
 
     func rename(_ key: SSHKeyInfo, to label: String) {
+        guard !isolated else { return }
         do {
             try store.rename(id: key.id, to: label)
             reload()
@@ -125,6 +135,7 @@ final class KeyLibrary {
     }
 
     func delete(_ key: SSHKeyInfo) {
+        guard !isolated else { return }
         do {
             try store.deleteKey(id: key.id)
             reload()
@@ -147,6 +158,7 @@ final class KeyLibrary {
     static let authReuse: TimeInterval = 30
 
     func signingKey(for key: SSHKeyInfo) async throws -> SigningKey {
+        guard !isolated else { throw CancellationError() }
         if let ready = unlocked[key.id] { return ready }
         if key.requiresBiometry {
             AuthTrail.note("asked for \(key.label) (gen \(lockGeneration), \(unlocking[key.id] == nil ? "new" : "joins running"))")

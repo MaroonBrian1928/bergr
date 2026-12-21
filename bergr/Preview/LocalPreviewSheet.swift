@@ -15,36 +15,43 @@ struct LocalPreviewSheet: View {
     var body: some View {
         NavigationStack {
             Group {
-                switch page.phase {
-                case .connecting:
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                case .failed(let message):
-                    ContentUnavailableView("Couldn't open the page", systemImage: "exclamationmark.triangle",
-                                           description: Text(message))
-                case .showing:
-                    WebViewHost(webView: page.webView)
+                if session?.host.isDemo == true {
+                    ContentUnavailableView("Not available in the demo", systemImage: "globe",
+                        description: Text("This server is simulated. Web previews require a running server on a connected machine."))
+                } else {
+                    switch page.phase {
+                    case .connecting:
+                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    case .failed(let message):
+                        ContentUnavailableView("Couldn't open the page", systemImage: "exclamationmark.triangle",
+                                               description: Text(message))
+                    case .showing:
+                        WebViewHost(webView: page.webView)
+                    }
                 }
             }
             .navigationTitle(page.shownAddress ?? address.display)
             .inlineNavigationTitle()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-                ToolbarItemGroup(placement: .automatic) {
-                    Button("Back", systemImage: "chevron.backward") { page.webView.goBack() }
-                        .disabled(!page.canGoBack)
-                    Button("Reload", systemImage: "arrow.clockwise") { page.reload() }
-                    #if os(macOS)
-                    if page.isLocal {
-                        // Only this Mac's own localhost is the agent's: a browser can't reach a tunnel's page.
-                        Link(destination: page.currentURL ?? address.url) {
-                            Label("Open in browser", systemImage: "safari")
+                if session?.host.isDemo != true {
+                    ToolbarItemGroup(placement: .automatic) {
+                        Button("Back", systemImage: "chevron.backward") { page.webView.goBack() }
+                            .disabled(!page.canGoBack)
+                        Button("Reload", systemImage: "arrow.clockwise") { page.reload() }
+                        #if os(macOS)
+                        if page.isLocal {
+                            // Only this Mac's own localhost is the agent's: a browser can't reach a tunnel's page.
+                            Link(destination: page.currentURL ?? address.url) {
+                                Label("Open in browser", systemImage: "safari")
+                            }
                         }
+                        #endif
                     }
-                    #endif
                 }
             }
         }
-        .task { await page.open(address, session: session, machine: machine) }
+        .task { if session?.host.isDemo != true { await page.open(address, session: session, machine: machine) } }
         .onDisappear { page.close() }
         #if os(macOS)
         .frame(minWidth: 720, minHeight: 600)
@@ -62,7 +69,12 @@ final class LocalPreviewPage: NSObject, WKNavigationDelegate {
     private(set) var shownAddress: String?
     private(set) var currentURL: URL?
     private(set) var isLocal = false
-    @ObservationIgnored let webView = WKWebView()
+    /// Its own non-persistent store: no cookies or storage shared with other previews or kept after.
+    @ObservationIgnored let webView: WKWebView = {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        return WKWebView(frame: .zero, configuration: config)
+    }()
     @ObservationIgnored private var forward: PortForward?
     @ObservationIgnored private var address: LocalWebAddress?
     @ObservationIgnored private var localPort = 0
@@ -112,6 +124,29 @@ final class LocalPreviewPage: NSObject, WKNavigationDelegate {
             shownAddress = url.absoluteString
             currentURL = url
         }
+    }
+
+    /// Same scheme, host and port as the forwarded page; anything else leaves the preview.
+    static func isSameOrigin(_ url: URL, as base: URL) -> Bool {
+        func port(_ u: URL) -> Int? { u.port ?? (u.scheme?.lowercased() == "https" ? 443 : u.scheme?.lowercased() == "http" ? 80 : nil) }
+        return url.scheme?.lowercased() == base.scheme?.lowercased()
+            && url.host?.lowercased() == base.host?.lowercased() && port(url) == port(base)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+        guard let url = action.request.url, let address, localPort != 0 else { return decisionHandler(.cancel) }
+        if url.scheme == "about" || Self.isSameOrigin(url, as: address.forwarded(to: localPort)) {
+            return decisionHandler(.allow)
+        }
+        decisionHandler(.cancel)
+        let scheme = url.scheme?.lowercased()
+        guard action.targetFrame?.isMainFrame != false, scheme == "http" || scheme == "https" else { return }
+        #if os(iOS)
+        UIApplication.shared.open(url)
+        #else
+        NSWorkspace.shared.open(url)
+        #endif
     }
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { update() }

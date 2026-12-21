@@ -26,7 +26,7 @@ struct MachinesView: View {
         List {
             // One Group, so a look's translucent row fill reaches every row.
             Group {
-                if hosts.hosts.isEmpty {
+                if hosts.hosts.isEmpty && !hosts.isolated {
                     ContentUnavailableView {
                         Label("No machines", systemImage: "server.rack")
                     } description: {
@@ -94,7 +94,7 @@ struct MachinesView: View {
                     }
                     .onMove { hosts.move(fromOffsets: $0, toOffset: $1) }
                     .onDelete { hosts.delete(at: $0) }
-                    if !hosts.hosts.isEmpty {
+                    if !hosts.isolated, !hosts.hosts.isEmpty {
                         Button {
                             editing = newHost()
                         } label: {
@@ -103,7 +103,7 @@ struct MachinesView: View {
                     }
                 } footer: {
                     if !hosts.hosts.isEmpty {
-                        Text("Tap a machine to edit it. Swipe to delete it; this removes it from Bergr only.")
+                        Text(hosts.isolated ? "Tap a simulated machine to see its terminals." : "Tap a machine to edit it. Swipe to delete it; this removes it from Bergr only.")
                     }
                 }
             }
@@ -122,26 +122,28 @@ struct MachinesView: View {
                     Button("Settings", systemImage: "gearshape") { showingSettings = true }
                 }
             }
-            ToolbarItem(placement: .trailingAction) {
-                Button("Keys", systemImage: "key") { showingKeys = true }
-            }
-            ToolbarItem(placement: .trailingAction) {
-                Menu {
-                    Button("Add Machine", systemImage: "server.rack") { editing = newHost() }
-                    if LocalCore.isAvailable && !hosts.hasLocal {
-                        Button("Add This Mac", systemImage: "desktopcomputer") { selection = hosts.addLocal().id }
+            if !hosts.isolated {
+                ToolbarItem(placement: .trailingAction) {
+                    Button("Keys", systemImage: "key") { showingKeys = true }
+                }
+                ToolbarItem(placement: .trailingAction) {
+                    Menu {
+                        Button("Add Machine", systemImage: "server.rack") { editing = newHost() }
+                        if LocalCore.isAvailable && !hosts.hasLocal {
+                            Button("Add This Mac", systemImage: "desktopcomputer") { selection = hosts.addLocal().id }
+                        }
+                        #if os(iOS)
+                        Button("Scan from Mac", systemImage: "qrcode.viewfinder") { showingPairing = true }
+                        #endif
+                        Divider()
+                        Button("Connect Linked Machines Directly", systemImage: "arrow.triangle.branch") {
+                            showingMigration = true
+                        }
+                    } label: {
+                        Label("Add Machine", systemImage: "plus")
+                    } primaryAction: {
+                        editing = newHost()
                     }
-                    #if os(iOS)
-                    Button("Scan from Mac", systemImage: "qrcode.viewfinder") { showingPairing = true }
-                    #endif
-                    Divider()
-                    Button("Connect Linked Machines Directly", systemImage: "arrow.triangle.branch") {
-                        showingMigration = true
-                    }
-                } label: {
-                    Label("Add Machine", systemImage: "plus")
-                } primaryAction: {
-                    editing = newHost()
                 }
             }
         }

@@ -24,7 +24,7 @@ final class CoreUpdates {
     @ObservationIgnored private var checking = false
 
     func refresh(now: Date = .now) async {
-        if checking { return }
+        guard !debugFlag("bergr.demo"), !checking else { return }
         if let checkedAt, now.timeIntervalSince(checkedAt) < (latest == nil ? Self.retryAfter : Self.every) { return }
         checking = true
         defer { checking = false }

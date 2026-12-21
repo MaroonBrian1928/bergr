@@ -10,6 +10,8 @@ nonisolated struct AnswerRequest: Sendable, Equatable {
     var label: String
     /// Empty for a numbered choice; "y", "n" or "esc" otherwise.
     var key: String
+    /// The question's answerID when the button was shown; empty when there was none.
+    var answerID: String = ""
 }
 
 /// The app installs this when it starts; the extension never runs it (a LiveActivityIntent
@@ -23,6 +25,8 @@ nonisolated struct AnswerPromptIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Answer agent"
     static let openAppWhenRun = false
     static let isDiscoverable = false
+    /// Answering an agent runs commands on a machine: never from a locked phone.
+    static let authenticationPolicy: IntentAuthenticationPolicy = .requiresAuthentication
 
     @Parameter(title: "Host") var host: String
     @Parameter(title: "Terminal") var address: String
@@ -30,9 +34,10 @@ nonisolated struct AnswerPromptIntent: LiveActivityIntent {
     @Parameter(title: "Number") var number: Int
     @Parameter(title: "Answer") var label: String
     @Parameter(title: "Key") var key: String
+    @Parameter(title: "Answer ID") var answerID: String
 
     init() {
-        host = ""; address = ""; question = ""; number = 0; label = ""; key = ""
+        host = ""; address = ""; question = ""; number = 0; label = ""; key = ""; answerID = ""
     }
 
     init(host: String, address: String, question: String, option: BergrActivityAttributes.Option) {
@@ -42,11 +47,18 @@ nonisolated struct AnswerPromptIntent: LiveActivityIntent {
         self.number = option.number
         self.label = option.label
         self.key = option.key
+        self.answerID = ""
+    }
+
+    init(prompt: BergrActivityAttributes.Prompt, option: BergrActivityAttributes.Option) {
+        self.init(host: prompt.host, address: prompt.address, question: prompt.question, option: option)
+        self.answerID = prompt.answerID ?? ""
     }
 
     func perform() async throws -> some IntentResult {
         let request = AnswerRequest(
-            host: host, address: address, question: question, number: number, label: label, key: key)
+            host: host, address: address, question: question, number: number, label: label, key: key,
+            answerID: answerID)
         if let handler = AnswerIntentBridge.handler { await handler(request) }
         return .result()
     }

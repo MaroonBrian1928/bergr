@@ -71,13 +71,13 @@ final class DemoPadShotsTests: XCTestCase {
         let app = launch(["-bergr.demoAttach", "YES"])
         XCTAssertTrue(row(app, "t12").waitForExistence(timeout: 15))
         row(app, "t12").tap()
-        XCTAssertTrue(text(app, "In Redis").waitForExistence(timeout: 10), "the question card")
+        XCTAssertTrue(text(app, "Shared cache").waitForExistence(timeout: 10), "the question card")
         let view = app.textViews.matching(NSPredicate(format: "identifier != 'terminal-screen'")).firstMatch
         let field = view.waitForExistence(timeout: 3) ? view : app.textFields.firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         if app.buttons["Continue"].waitForExistence(timeout: 2) { app.buttons["Continue"].tap() }
-        field.typeText("Use Redis, like in this sketch")
+        field.typeText("Use the shared cache, like in this sketch")
         pause(1)
         shot(app, "p06-codex-reply")
     }
@@ -85,7 +85,7 @@ final class DemoPadShotsTests: XCTestCase {
     // MARK: Helpers
 
     private func row(_ app: XCUIApplication, _ address: String) -> XCUIElement {
-        app.descendants(matching: .any).matching(identifier: address).firstMatch
+        app.descendants(matching: .any).matching(identifier: demoRowID(address)).firstMatch
     }
 
     private func text(_ app: XCUIApplication, _ part: String) -> XCUIElement {
