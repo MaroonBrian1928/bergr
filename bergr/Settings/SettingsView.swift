@@ -207,6 +207,16 @@ struct SettingsView: View {
                     }
                 }
 
+                #if os(iOS)
+                Section {
+                    EndDelegatedToggle().frame(minHeight: 44)
+                } header: {
+                    Text("Delegated agents")
+                } footer: {
+                    Text(EndDelegatedToggle.note)
+                }
+                #endif
+
                 Section {
                     NavigationLink {
                         UsageScreen(sessions: sessions)

@@ -48,6 +48,17 @@ struct NotificationPrefsTests {
         #expect(old.keepAwake && !old.needsYou && old.quietEnabled)
     }
 
+    @Test func endDelegatedIsOffUntilTurnedOn() {
+        #expect(NotificationPrefs().payload(host: nil)["endDelegated"] as? Bool == false)
+        let suite = UserDefaults(suiteName: "enddelegated-\(UUID().uuidString)")!
+        suite.set(Data(#"{"needsYou":false}"#.utf8), forKey: NotificationPrefs.storageKey)
+        #expect(!NotificationPrefs.load(suite).endDelegated)
+        var p = NotificationPrefs()
+        p.endDelegated = true
+        p.save(suite)
+        #expect(NotificationPrefs.load(suite).payload(host: nil)["endDelegated"] as? Bool == true)
+    }
+
     @Test func kindSwitches() {
         var p = NotificationPrefs()
         p.finished = false

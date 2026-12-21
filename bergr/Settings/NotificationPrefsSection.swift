@@ -61,7 +61,7 @@ struct NotificationPrefsSection: View {
                         Text(entry.value)
                         Spacer()
                         Button("Unmute") {
-                            var next = prefs
+                            var next = Delivery.prefs
                             next.muted[entry.key] = nil
                             set(next)
                         }
@@ -79,7 +79,7 @@ struct NotificationPrefsSection: View {
 
     private func edit(_ path: WritableKeyPath<NotificationPrefs, Bool>) -> Binding<Bool> {
         Binding(get: { prefs[keyPath: path] }, set: { value in
-            var next = prefs
+            var next = Delivery.prefs
             next[keyPath: path] = value
             set(next)
         })
@@ -87,7 +87,7 @@ struct NotificationPrefsSection: View {
 
     private func minutes(_ path: WritableKeyPath<NotificationPrefs, Int>) -> Binding<Int> {
         Binding(get: { prefs[keyPath: path] }, set: { value in
-            var next = prefs
+            var next = Delivery.prefs
             next[keyPath: path] = value
             set(next)
         })
@@ -98,7 +98,7 @@ struct NotificationPrefsSection: View {
             Calendar.current.date(bySettingHour: prefs[keyPath: path] / 60, minute: prefs[keyPath: path] % 60,
                                   second: 0, of: Date()) ?? Date()
         }, set: { date in
-            var next = prefs
+            var next = Delivery.prefs
             next[keyPath: path] = NotificationPrefs.minute(of: date)
             set(next)
         })

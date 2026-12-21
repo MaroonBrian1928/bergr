@@ -19,6 +19,8 @@ struct NotificationPrefs: Codable, Equatable, Sendable {
     var stuckMinutes = 20
     /// Remind once when an agent is still blocked on the same question after this many minutes (0: off).
     var renudgeMinutes = 30
+    /// End agents that another agent or `/delegate` started once they've done nothing for an hour (helper v33 on).
+    var endDelegated = false
 
     init() {}
 
@@ -35,6 +37,7 @@ struct NotificationPrefs: Codable, Equatable, Sendable {
         keepAwake = try c.decodeIfPresent(Bool.self, forKey: .keepAwake) ?? true
         stuckMinutes = try c.decodeIfPresent(Int.self, forKey: .stuckMinutes) ?? 20
         renudgeMinutes = try c.decodeIfPresent(Int.self, forKey: .renudgeMinutes) ?? 30
+        endDelegated = try c.decodeIfPresent(Bool.self, forKey: .endDelegated) ?? false
     }
 
     static let storageKey = "bergr.notifications.prefs"
@@ -122,6 +125,7 @@ struct NotificationPrefs: Codable, Equatable, Sendable {
             "keepAwake": keepAwake,
             "stuckMinutes": stuckMinutes,
             "renudgeMinutes": renudgeMinutes,
+            "endDelegated": endDelegated,
         ]
         if quietEnabled { object["quiet"] = ["start": quietStart, "end": quietEnd] }
         return object

@@ -72,6 +72,13 @@ private struct DelegateIntroSheet: View {
                 Text("In any chat, type /delegate and a task. A second agent starts on it in the same folder, and shows up under that chat while it works.")
                     .fixedSize(horizontal: false, vertical: true)
                 StarterOffer(sessions: connected, accent: palette.accent)
+                #if os(iOS)
+                VStack(alignment: .leading, spacing: 6) {
+                    EndDelegatedToggle().font(.subheadline).tint(palette.accent)
+                    Text(EndDelegatedToggle.note)
+                        .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                #endif
                 Button(action: done) {
                     Text("Got It").frame(maxWidth: .infinity).padding(.vertical, 4)
                 }

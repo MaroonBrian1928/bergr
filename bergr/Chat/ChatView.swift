@@ -963,7 +963,12 @@ struct ChatView: View {
             ToolbarItem(placement: .trailingAction) { filesButton }
         #else
             ToolbarItem(placement: .trailingAction) { changesButton }
-            ToolbarItem(placement: .trailingAction) { moreMenu }
+            // A custom view like the gauge: it too says it can go vertical (the Duo's side strip).
+            if #available(iOS 27.1, *) {
+                ToolbarItem(placement: .trailingAction) { moreMenu }.axisBehavior(.verticalPreferred)
+            } else {
+                ToolbarItem(placement: .trailingAction) { moreMenu }
+            }
         #endif
     }
 
@@ -975,8 +980,8 @@ struct ChatView: View {
         moreMenu
     }
 
-    /// Its own view: it reads the terminal's screen (for the permission mode), which changes many
-    /// times a second while an agent works, and read here that rebuilt the whole chat each time.
+    /// Its own view: what it reads of the feed and (with the dialog up) the screen changes many times
+    /// a second while an agent works, and read here that rebuilt the whole chat each time.
     private var moreMenu: some View {
         MoreMenuSlot(
             agent: agent, feed: feed, model: model, hasInfo: onInfo != nil, canSetMode: canType,
@@ -3909,20 +3914,11 @@ private struct MoreMenuSlot: View {
         #if DEBUG
         let _ = RenderProbe.hit("MoreMenuSlot")
         #endif
-        // Compared by what it shows: rebuilt on every screen change (a working Codex redraws its
-        // timer each second), an open menu closed before you could pick anything.
-        MoreMenu(
-            agent: agent, hasUsage: feed.usage != nil || agent == .claude, hasInfo: hasInfo,
-            currentMode: PermissionModes.current(agent, in: model.textLines, saved: feed.usage?.mode),
-            saved: feed.usage?.mode, canSetMode: canSetMode, canManage: canManage,
-            search: search, canBrowse: canBrowse, files: files, usage: usage,
-            permissions: { choosingMode = true }, info: info, handOff: handOff, delegate: delegate,
-            exporting: { ConversationExportButtons(feed: feed, agent: agent) },
-            restart: { lifecycle.confirming = .restart }, end: { lifecycle.confirming = .end })
-        .equatable()
+        button
         .agentLifecycleDialogs(lifecycle, name: agent.displayName, end: end, restart: restart)
         .confirmationDialog("Permissions", isPresented: $choosingMode, titleVisibility: .visible) {
-            let current = PermissionModes.current(agent, in: model.textLines, saved: feed.usage?.mode)
+            // The screen is only read while the dialog is up: it changes all the time.
+            let current = !choosingMode ? nil : PermissionModes.current(agent, in: model.textLines, saved: feed.usage?.mode)
             ForEach(PermissionModes.modes(agent), id: \.self) { mode in
                 Button(mode == current ? "\(mode) ✓" : mode) {
                     Task {
@@ -3934,71 +3930,82 @@ private struct MoreMenuSlot: View {
             }
         }
     }
+
+    #if os(iOS)
+    private var button: some View {
+        StableMenuButton(title: "More", systemImage: "ellipsis") { source in
+            let mode = PermissionModes.current(agent, in: model.textLines, saved: feed.usage?.mode)
+            typealias Row = StableMenuButton
+            var session = [UIAction]()
+            if feed.usage != nil || agent == .claude {
+                session.append(Row.action("Usage", "gauge.with.dots.needle.50percent", usage))
+            }
+            session.append(Row.action("Permissions" + (mode.map { " · \($0)" } ?? ""), "lock.shield", disabled: !canSetMode) {
+                choosingMode = true
+            })
+            if hasInfo { session.append(Row.action("Info", "info.circle", info)) }
+            let text = { [feed, name = agent.displayName] in TranscriptExport.markdown(items: feed.items, agent: name) }
+            var conversation = [
+                Row.action("Copy Conversation as Markdown", "doc.on.doc") { Pasteboard.copy(text()) },
+                Row.action("Share Conversation…", "square.and.arrow.up") { Row.share(text(), from: source) },
+            ]
+            if let handOff { conversation.append(Row.action("Hand Off…", "arrow.triangle.branch", handOff)) }
+            if let delegate { conversation.append(Row.action("Start Agent…", "person.badge.plus", delegate)) }
+            return [
+                // Finding things: in the conversation, then in the agent's folder.
+                [Row.action("Search", "magnifyingglass", search), Row.action("Files", "folder", disabled: !canBrowse, files)],
+                // The session itself: what it costs, what it may do, where it runs.
+                session,
+                conversation,
+                canManage ? [
+                    Row.action("Restart", "arrow.clockwise") { lifecycle.confirming = .restart },
+                    Row.action("End Session", "stop.circle", destructive: true) { lifecycle.confirming = .end },
+                ] : [],
+            ]
+        }
+    }
+    #else
+    private var button: some View {
+        MoreMenu(
+            agent: agent, hasInfo: hasInfo, canManage: canManage, search: search, info: info,
+            handOff: handOff, delegate: delegate,
+            exporting: { ConversationExportButtons(feed: feed, agent: agent) },
+            restart: { lifecycle.confirming = .restart }, end: { lifecycle.confirming = .end })
+        .equatable()
+    }
+    #endif
 }
 
-/// The agent's permission mode, current one checked; switching goes through the terminal.
+#if os(macOS)
+/// The Mac's ⋯ menu, compared by what it shows so an open one isn't rebuilt. (The inspector shows
+/// usage and sets the permission mode.)
 private struct MoreMenu: View, Equatable {
     let agent: ChatAgent
-    let hasUsage: Bool
     let hasInfo: Bool
-    let currentMode: String?
-    let saved: String?
-    let canSetMode: Bool
     let canManage: Bool
     let search: () -> Void
-    let canBrowse: Bool
-    let files: () -> Void
-    let usage: () -> Void
-    let permissions: () -> Void
     let info: () -> Void
-    /// Hand Off…: another agent carries on from this chat; nil where it isn't offered.
     let handOff: (() -> Void)?
-    /// Start Agent…: a helper from a template, under this chat's terminal.
     let delegate: (() -> Void)?
     let exporting: () -> ConversationExportButtons
     let restart: () -> Void
     let end: () -> Void
 
     static func == (a: Self, b: Self) -> Bool {
-        a.agent == b.agent && a.hasUsage == b.hasUsage && a.hasInfo == b.hasInfo
-            && a.currentMode == b.currentMode && a.saved == b.saved && a.canSetMode == b.canSetMode
-            && a.canManage == b.canManage && a.canBrowse == b.canBrowse
+        a.agent == b.agent && a.hasInfo == b.hasInfo && a.canManage == b.canManage
             && (a.handOff == nil) == (b.handOff == nil) && (a.delegate == nil) == (b.delegate == nil)
     }
 
     var body: some View {
         Menu {
-            // Finding things: in the conversation, then in the agent's folder.
+            Section { Button("Search", systemImage: "magnifyingglass", action: search) }
             Section {
-                Button("Search", systemImage: "magnifyingglass", action: search)
-                #if os(iOS)
-                Button("Files", systemImage: "folder", action: files).disabled(!canBrowse)
-                #endif
-            }
-            // The session itself: what it costs, what it may do, where it runs.
-            Section {
-                // On the Mac the inspector shows usage and sets the permission mode.
-                #if os(iOS)
-                if hasUsage {
-                    Button("Usage", systemImage: "gauge.with.dots.needle.50percent", action: usage)
-                }
-                // A dialog, not a submenu: a submenu closed whenever the toolbar updated, and that's
-                // every second while an agent works.
-                Button("Permissions" + (currentMode.map { " · \($0)" } ?? ""), systemImage: "lock.shield", action: permissions)
-                    .disabled(!canSetMode)
-                #endif
-                if hasInfo {
-                    Button("Info", systemImage: "info.circle", action: info)
-                }
+                if hasInfo { Button("Info", systemImage: "info.circle", action: info) }
             }
             Section {
                 exporting()
-                if let handOff {
-                    Button("Hand Off…", systemImage: "arrow.triangle.branch", action: handOff)
-                }
-                if let delegate {
-                    Button("Start Agent…", systemImage: "person.badge.plus", action: delegate)
-                }
+                if let handOff { Button("Hand Off…", systemImage: "arrow.triangle.branch", action: handOff) }
+                if let delegate { Button("Start Agent…", systemImage: "person.badge.plus", action: delegate) }
             }
             if canManage {
                 Divider()
@@ -4012,6 +4019,7 @@ private struct MoreMenu: View, Equatable {
         .menuIndicator(.hidden)
     }
 }
+#endif
 
 /// "Copy conversation as Markdown" and "Share conversation…". The text is built when it's used,
 /// not when the menu draws.

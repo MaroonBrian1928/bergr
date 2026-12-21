@@ -159,10 +159,10 @@ struct ChatRenderTests {
         let counts = RenderProbe.counts
         print("PERF terminalFrame counts=\(counts)")
         hosted.window.isHidden = true
-        // Only the small views that show something from the screen read it.
         #expect(counts["ChatView", default: 0] == 0)
         #expect(counts["MarkdownView", default: 0] == 0)
-        #expect(counts["MoreMenuSlot", default: 0] >= 10)
+        // The ⋯ menu reads the permission mode off the screen when it opens, not on every frame.
+        #expect(counts["MoreMenuSlot", default: 0] == 0)
     }
 
     static func scrollView(in view: UIView) -> UIScrollView? {

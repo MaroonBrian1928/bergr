@@ -1433,6 +1433,65 @@ class ScheduledSendTests(unittest.TestCase):
         self.assertEqual(notify.run_scheduled(self.path, "mac", runner=lambda a: "", now=1), [])
 
 
+class EndDelegatedTests(unittest.TestCase):
+    ON = {"devices": [{"prefs": {"endDelegated": True}}]}
+    NOW = 1_000_000.0
+
+    def child(self, minutes=61, state="done", **more):
+        return {"address": "t2", "state": "live", "parent": "t1", "turn": 1, "die_with_parent": True,
+                "status": {"app": "codex", "state": state}, "status_ms": int((self.NOW - minutes * 60) * 1000), **more}
+
+    def run_it(self, child, cfg=None, others=(), fresh=None, scheduled=(), **more):
+        terms = {"t1": {"address": "t1", "state": "live"}, child["address"]: child}
+        terms.update({t["address"]: t for t in others})
+        kills = []
+        ended = notify.end_idle_delegates(
+            self.ON if cfg is None else cfg, terms, scheduled, now=self.NOW,
+            get=lambda args: json.dumps(fresh or child), kill=lambda a, p: kills.append((a, p)),
+            **{"blocked": lambda a: None, "background": lambda pid: False, **more})
+        self.assertEqual(ended, [a for a, _ in kills])
+        return kills
+
+    def test_ends_done_and_idle_as_their_parent(self):
+        self.assertEqual(self.run_it(self.child()), [("t2", "t1")])
+        self.assertEqual(self.run_it(self.child(state="idle")), [("t2", "t1")])
+
+    def test_off_unless_turned_on(self):
+        for cfg in ({}, {"devices": [{}]}, {"devices": [{"prefs": {"endDelegated": False}}]},
+                    {"devices": [{"prefs": {"endDelegated": 1}}]}):
+            self.assertEqual(self.run_it(self.child(), cfg=cfg), [])
+
+    def test_keeps_what_is_not_finished_for_an_hour(self):
+        self.assertEqual(self.run_it(self.child(minutes=59)), [])
+        for state in ("working", "blocked", "error", "limited", None):
+            self.assertEqual(self.run_it(self.child(state=state)), [], state)
+        self.assertEqual(self.run_it(self.child(status_ms=None)), [])
+
+    def test_keeps_what_nobody_delegated_or_asked_to_stay(self):
+        for more in ({"parent": None}, {"parent": "t9"}, {"keep": True}, {"die_with_parent": False},
+                     {"address": "box/t2"}, {"state": "finished"}, {"status": {"app": "zsh", "state": "idle"}}):
+            self.assertEqual(self.run_it(self.child(**more)), [], more)
+
+    def test_keeps_one_with_work_of_its_own(self):
+        helper = {"address": "t3", "state": "live", "parent": "t2"}
+        self.assertEqual(self.run_it(self.child(), others=[helper]), [])
+        claude = self.child(status={"app": "claude-code", "state": "done"}, foreground={"pid": 5})
+        self.assertEqual(self.run_it(claude, background=lambda pid: pid == 5), [])
+        self.assertEqual(self.run_it(claude), [("t2", "t1")])
+        self.assertEqual(self.run_it(self.child(), scheduled={"t2"}), [])
+        self.assertEqual(self.run_it(self.child(), blocked=lambda a: "rm x"), [])
+
+    def test_checks_again_before_ending(self):
+        self.assertEqual(self.run_it(self.child(), fresh=self.child(state="working", minutes=0)), [])
+
+    def test_a_failure_is_logged_not_raised(self):
+        def fail(address, parent):
+            raise RuntimeError("gone")
+        terms = {"t1": {"address": "t1", "state": "live"}, "t2": self.child()}
+        self.assertEqual(notify.end_idle_delegates(self.ON, terms, now=self.NOW, get=lambda a: json.dumps(self.child()),
+                                                   kill=fail, blocked=lambda a: None), [])
+
+
 class WatchdogTests(unittest.TestCase):
     class Screen:
         def __init__(self):

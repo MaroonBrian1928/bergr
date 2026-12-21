@@ -63,6 +63,74 @@ final class DelegateShotsTests: XCTestCase {
         XCTAssertTrue(app.buttons["delegate-template-worker"].waitForExistence(timeout: 10))
     }
 
+    /// The chat's ⋯ menu (a UIKit button, see StableMenuButton): its rows do what they say.
+    @MainActor
+    func testMoreMenu() throws {
+        let folder = ProcessInfo.processInfo.environment["BERGR_SHOTS"]
+        func shot(_ app: XCUIApplication, _ name: String) throws {
+            guard let folder else { return }
+            try app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent(name + ".png"))
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-bergr.demo", "YES"]
+        app.launch()
+        openDemoRow("t21", in: app)
+        let more = app.buttons["More"].firstMatch
+        XCTAssertTrue(more.waitForExistence(timeout: 15))
+        sleep(2)
+        try shot(app, "more-bar")
+        more.tap()
+        XCTAssertTrue(app.buttons["Restart"].waitForExistence(timeout: 5))
+        try shot(app, "more-open")
+        app.buttons["Share Conversation…"].tap()
+        let sheet = app.otherElements["ActivityListView"].firstMatch
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10), "the share sheet")
+        sleep(1)
+        try shot(app, "more-share")
+        app.terminate()
+
+        app.launch()
+        openDemoRow("t21", in: app)
+        XCTAssertTrue(more.waitForExistence(timeout: 15))
+        more.tap()
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Permissions'")).firstMatch.tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Accept edits'")).firstMatch.waitForExistence(timeout: 5))
+        try shot(app, "more-permissions")
+        app.terminate()
+
+        app.launch()
+        openDemoRow("t21", in: app)
+        XCTAssertTrue(more.waitForExistence(timeout: 15))
+        more.tap()
+        app.buttons["Start Agent…"].tap()
+        XCTAssertTrue(app.buttons["delegate-template-worker"].waitForExistence(timeout: 10))
+    }
+
+    @MainActor
+    func testEndDelegatedSwitch() throws {
+        let folder = ProcessInfo.processInfo.environment["BERGR_SHOTS"]
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-bergr.demo", "YES", "-bergr.announceDelegate", "YES"]
+        app.launch()
+        let toggle = app.switches["end-delegated"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 15))
+        sleep(1)
+        XCTAssertTrue(app.buttons["delegate-intro-done"].isHittable, "all of it fits")
+        let before = toggle.value as? String
+        toggle.switches.firstMatch.tap()
+        XCTAssertNotEqual(toggle.value as? String, before)
+        let set = toggle.value as? String
+        if let folder { try app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent("end-intro.png")) }
+        app.buttons["delegate-intro-done"].tap()
+        app.buttons["Settings"].firstMatch.tap()
+        let inSettings = app.switches["end-delegated"].firstMatch
+        for _ in 0..<5 where !(inSettings.exists && inSettings.isHittable) { app.swipeUp(velocity: .slow) }
+        XCTAssertEqual(inSettings.value as? String, set, "the same setting")
+        if let folder { try app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent("end-settings.png")) }
+        inSettings.switches.firstMatch.tap()
+        XCTAssertEqual(inSettings.value as? String, before)
+    }
+
     @MainActor
     func testDelegateFromTheReplyField() throws {
         let folder = ProcessInfo.processInfo.environment["BERGR_SHOTS"] ?? ""

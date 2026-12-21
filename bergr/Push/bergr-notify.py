@@ -31,7 +31,7 @@ import urllib.parse
 import urllib.request
 
 # Bumped when the script changes; the app compares it with the installed copy to offer updates.
-VERSION = 32
+VERSION = 33
 CONFIG_PATH = os.path.expanduser("~/.config/bergr/push.json")
 # Windows: child processes (hc, curl, git) get no console window; the helper runs under pythonw.exe,
 # where each console child would otherwise flash a window.
@@ -1303,6 +1303,80 @@ def run_scheduled(path, host, runner=_hc_run, now=None):
     return alerts
 
 
+# Delegated agents (v33): with the `endDelegated` pref on (off by default), an agent that another
+# terminal started and that has been finished for an hour is ended. Its conversation stays on disk.
+DELEGATE_IDLE = 3600
+
+
+def end_delegated_wanted(cfg):
+    """Off unless a registered phone turned it on."""
+    prefs = [d.get("prefs") for d in (cfg or {}).get("devices") or [] if isinstance(d, dict)]
+    return any(isinstance(p, dict) and p.get("endDelegated") is True for p in prefs)
+
+
+def idle_delegate(term, terms, now, background=None):
+    """Whether `term` is a delegated agent with nothing left to do for DELEGATE_IDLE seconds: not
+    working, blocked or in error, no live helpers of its own, no background work, and not one that
+    was asked to stay (`--keep`, `--outlive-parent`)."""
+    address = str(term.get("address") or "")
+    if not address or "/" in address or term.get("state") != "live" or not reports_to_parent(term, terms):
+        return False
+    if term.get("keep") is True or term.get("die_with_parent") is False:
+        return False
+    status, since = term["status"], term.get("status_ms")
+    if status.get("state") not in ("done", "idle") or not isinstance(since, (int, float)) or since <= 0:
+        return False
+    if now * 1000 - since < DELEGATE_IDLE * 1000:
+        return False
+    if any(isinstance(t, dict) and t.get("parent") == address and t.get("state") == "live" for t in terms.values()):
+        return False
+    pid = (term.get("foreground") or {}).get("pid") if isinstance(term.get("foreground"), dict) else None
+    if pid and _text(status.get("app")).lower().startswith("claude") and (background or claude_background)(pid):
+        return False
+    return True
+
+
+def scheduled_addresses(path):
+    """Terminals a message is still to be sent to."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            items = json.load(f)
+    except (OSError, ValueError):
+        return set()
+    return {i.get("address") for i in items if isinstance(i, dict)} if isinstance(items, list) else set()
+
+
+def quiet_kill(address, parent):
+    """Ends it as its parent would: herdr-core (0.1.18) types a note about a child that exits into
+    the parent, which starts a turn there, unless the parent itself ended it."""
+    subprocess.run(["hc", "kill", address], env=dict(os.environ, HC_TERMINAL_ID=parent), capture_output=True,
+                   timeout=30, check=True, **NO_WINDOW)
+
+
+def end_idle_delegates(cfg, terms, scheduled=(), now=None, get=_hc_run, kill=quiet_kill, blocked=None, background=None):
+    """Ends the delegated agents that are due; returns their addresses."""
+    ended = []
+    if not end_delegated_wanted(cfg):
+        return ended
+    now = time.time() if now is None else now
+    for address, term in list(terms.items()):
+        if address in scheduled or not idle_delegate(term, terms, now, background):
+            continue
+        try:
+            # Asked again right before: a message may just have started it on something new.
+            fresh = _hc_json(["get", address], get)
+            if not fresh or not idle_delegate(fresh, {**terms, address: fresh}, now, background):
+                continue
+            # Its finished turn has a call auto mode blocked: that one still waits for the user.
+            if (blocked or blocked_command)(address):
+                continue
+            kill(address, fresh["parent"])
+            ended.append(address)
+        except Exception as e:
+            log(f"could not end idle {address}: {e}")
+    return ended
+
+
 class WatchdogThread(threading.Thread):
     def __init__(self, watcher, shared, watchdog, host, jwt_cache, answers_path):
         super().__init__(daemon=True)
@@ -1321,6 +1395,8 @@ class WatchdogThread(threading.Thread):
                     send_with_answer(cfg, a, a.get("q"), host, jwt_cache, answers_path)
                 for a in run_scheduled(scheduled_path(), host):
                     send_with_answer(cfg, a, None, host, jwt_cache, answers_path)
+                for address in end_idle_delegates(cfg, shared.get("terms") or {}, scheduled_addresses(scheduled_path())):
+                    log(f"ended {address}: delegated, idle for an hour")
             except Exception as e:
                 log(f"watchdog failed: {e}")
 
