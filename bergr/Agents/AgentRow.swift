@@ -69,13 +69,7 @@ struct AgentRow: View {
                 if let branch {
                     // Not a Label: in a List, Label pads its icon to a wide column, which pushed it under
                     // the machine pill and the branch name far right of the text column.
-                    HStack(spacing: 4) {
-                        Image(systemName: branch.isLinkedWorktree ? "square.on.square" : "arrow.triangle.branch")
-                            .imageScale(.small)
-                        Text(Worktrees.rowText(branch))
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel((branch.isLinkedWorktree ? "Worktree " : "Branch ") + Worktrees.rowText(branch))
+                    Text(Worktrees.rowText(branch))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)

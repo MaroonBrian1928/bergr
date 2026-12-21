@@ -118,8 +118,9 @@ struct WorktreesTests {
         #expect(Worktrees.parseBranchInfo("HEAD\n/r/.git\n/r/.git/\n") == .init(branch: nil, isLinkedWorktree: false))
         #expect(Worktrees.parseBranchInfo("") == nil)
         #expect(Worktrees.parseBranchInfo("fatal: not a git repository\n") == nil)
-        #expect(Worktrees.rowText(.init(branch: "x", isLinkedWorktree: true)) == "x · worktree")
-        #expect(Worktrees.rowText(.init(branch: nil, isLinkedWorktree: false)) == "detached")
+        #expect(Worktrees.rowText(.init(branch: "x", isLinkedWorktree: true)) == "Worktree, branch x")
+        #expect(Worktrees.rowText(.init(branch: nil, isLinkedWorktree: false)) == "No branch (detached)")
+        #expect(Worktrees.rowText(.init(branch: "main", isLinkedWorktree: false)) == "Branch main")
     }
 
     @MainActor @Test func cacheRefreshRules() async {

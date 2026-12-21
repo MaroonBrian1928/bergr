@@ -184,8 +184,10 @@ enum Worktrees {
     }
 
     /// The secondary text of a row: `feature/x` or `feature/x · worktree`.
+    /// Spelled out, since a bare branch glyph didn't say what the line was.
     static func rowText(_ info: BranchInfo) -> String {
-        info.isLinkedWorktree ? "\(info.label) · worktree" : info.label
+        let branch = info.label == "detached" ? "no branch (detached)" : "branch \(info.label)"
+        return info.isLinkedWorktree ? "Worktree, \(branch)" : branch.prefix(1).uppercased() + branch.dropFirst()
     }
 }
 
