@@ -40,7 +40,7 @@ ON-DEVICE INTELLIGENCE
 
 ANSWER WITHOUT TYPING
 • Permission prompts from Claude Code and Codex become buttons in the chat and on notifications
-• While Bergr stays running, the same buttons are on the Lock Screen and in the Dynamic Island
+• An agent's helpers (a reviewer it started, a test run) sit under it, and a blocked one is easy to spot
 • Codex's questions are answered from the chat, with a tap or a typed reply
 • "Always allow" rules for commands you trust, scoped to one machine and project folder
 • Risky commands always ask. Every answer is kept in the conversation
@@ -64,8 +64,8 @@ SAY IT, SNAP IT, PASTE IT
 • Queue a reply while the agent works. Slash commands, skills and ! shell commands
 
 STAYS WITH YOU
-• A Live Activity, Home Screen and Lock Screen widgets, and a Control Center button
-• Optional push alerts from a small helper Bergr installs on your Mac, Linux or Windows machines
+• Home Screen and Lock Screen widgets, and a Control Center button
+• Optional push alerts from a small helper Bergr installs on your Mac, Linux or Windows machines, updated on all of them from one sheet
 • Alerts are end-to-end encrypted. The relay that delivers them can't read them
 • Focus filters, quiet hours and muted agents
 • An alert when a working agent goes quiet, and a reminder when a question is still waiting
@@ -73,7 +73,7 @@ STAYS WITH YOU
 SEE THE WORK
 • Changes: git status, a diff per file and the last test run
 • Start a session in a new git worktree, and remove it when the session ends
-• Search past conversations and open the files an agent mentions
+• Search past conversations and open the files an agent mentions, including images and videos
 • Machine health: load, memory, disk, battery
 
 A REAL TERMINAL
@@ -92,8 +92,12 @@ Bergr is open source, based on Hirte (Apache License 2.0).
 
 Claude and Claude Code are trademarks of Anthropic, PBC. Codex is a trademark of OpenAI. Antigravity is a trademark of Google LLC. Apple Intelligence is a trademark of Apple Inc. Bergr is an independent app, not affiliated with or endorsed by Anthropic, OpenAI, Google or the herdr project.
 
-## What's New (0.3.52)
+## What's New (0.3.54)
 
+• Update the helper on all your machines from one sheet, at once
+• Videos an agent mentions, or in the file browser, play in the app
+• Helper terminals an agent starts sit under it on the Agents screen and in its chat
+• Approvals always show every option; dangerous commands keep their warning and need a second tap
 • Notifications are end-to-end encrypted: the relay and Apple see only a generic alert, and stores almost nothing (see the privacy policy)
 • Security hardening: drafts and approval rules live in a protected file kept out of backups, copied text stays on this device and clears after 10 minutes
 • Replies arrive whole instead of typing themselves out, and opening a chat no longer jumps
