@@ -505,26 +505,21 @@ struct HelperRows: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(helpers) { helper in
                 Button { open(helper) } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "arrow.turn.down.right").font(.caption).foregroundStyle(.tertiary)
-                        if ChatAgent.detect(helper) != nil { AgentLogo(kind: AgentKind.of(helper), size: 16) }
-                        Text(AgentsOrdering.title(helper)).font(.subheadline).lineLimit(1)
-                        Spacer(minLength: 4)
-                        Text(HelperRows.status(helper)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                        TimelineView(.periodic(from: .now, by: 30)) { context in
-                            Text(HelperRows.elapsed(since: helper.createdMs, now: context.date))
-                                .font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
+                    ChildRowLabel(name: AgentsOrdering.title(helper), detail: HelperRows.status(helper),
+                                  startedMs: helper.createdMs) {
+                        if ChatAgent.detect(helper) != nil {
+                            AgentLogo(kind: AgentKind.of(helper), size: 14)
+                        } else {
+                            Image(systemName: "apple.terminal").font(.caption2).foregroundStyle(.secondary)
                         }
                     }
-                    .frame(minHeight: 30)
-                    .contentShape(Rectangle().inset(by: -7))
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("helper-" + helper.address)
                 .modifier(HelperMessageMenu(session: session, helper: helper))
             }
         }
-        .padding(.leading, 28)
+        .childRowsColumn()
     }
 
     /// Compact, like the agent rows: "45s", "30m", "2h", "3d".
@@ -647,6 +642,10 @@ private struct SubagentRow: View {
         .buttonBorderShape(.capsule)
     }
 
+    private var showsSubagentRows: Bool {
+        session.runningFeed(address: terminal.address).map { !SubagentStep.visible($0.subagents).shown.isEmpty } ?? false
+    }
+
     private var cwd: String { terminal.foreground?.cwd ?? terminal.cwd }
     /// Changes when its chat grows (or it starts or stops working): time to look again.
     private var activityKey: String {
@@ -657,7 +656,9 @@ private struct SubagentRow: View {
     }
 
     private var rowContent: some View {
-        AgentRow(host: session.host, terminal: terminal, subagents: session.runningSubagents(address: terminal.address),
+        AgentRow(host: session.host, terminal: terminal,
+                 // The sub-agent rows under it already say how many: no count line then.
+                 subagents: showsSubagentRows ? 0 : session.runningSubagents(address: terminal.address),
                  shells: session.runningShells(address: terminal.address),
                  doing: terminal.agentState == .working ? activity.line(host: session.host.id, address: terminal.address) : nil,
                  machine: machine,

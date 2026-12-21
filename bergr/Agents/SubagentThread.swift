@@ -83,23 +83,10 @@ struct SubagentRows: View {
                     Button {
                         openThread?(SubagentThreadRequest(source: SubagentThreadSource(session: session, address: address), agent: agent))
                     } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "person.2.badge.gearshape").font(.caption).foregroundStyle(.secondary)
-                                .frame(width: 18)
-                            Text(agent.name).font(.subheadline).lineLimit(1)
-                            Spacer(minLength: 4)
-                            Text(SubagentStep.label(agent.summary, limit: 28))
-                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            if let started = agent.started {
-                                TimelineView(.periodic(from: .now, by: 30)) { context in
-                                    Text(HelperRows.elapsed(since: UInt64(max(0, started.timeIntervalSince1970) * 1000),
-                                                            now: context.date))
-                                        .font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
-                                }
-                            }
+                        ChildRowLabel(name: agent.name, detail: SubagentStep.label(agent.summary),
+                                      startedMs: agent.started.map { UInt64(max(0, $0.timeIntervalSince1970) * 1000) }) {
+                            Image(systemName: "person.2.badge.gearshape").font(.caption2).foregroundStyle(.secondary)
                         }
-                        .frame(minHeight: 30)
-                        .contentShape(Rectangle().inset(by: -7))
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("subagent-" + agent.id)
@@ -107,11 +94,55 @@ struct SubagentRows: View {
                     .accessibilityHint("Opens its conversation")
                 }
                 if more > 0 {
-                    Text("+\(more) more").font(.caption).foregroundStyle(.secondary)
-                        .padding(.leading, 26)
+                    Text("+\(more) more").font(.footnote).foregroundStyle(.secondary)
+                        .padding(.leading, ChildRowMetrics.glyph + ChildRowMetrics.gap)
+                        .frame(minHeight: 24)
                 }
             }
-            .padding(.leading, 28)        }
+            .childRowsColumn()
+        }
+    }
+}
+
+/// One child row under an agent (a helper terminal or a sub-agent): a small glyph in the parent's
+/// text column, the name, what it's doing in a quieter color, and how long it has run at the end.
+enum ChildRowMetrics {
+    static let glyph: CGFloat = 14
+    static let gap: CGFloat = 8
+}
+
+struct ChildRowLabel<Glyph: View>: View {
+    private typealias M = ChildRowMetrics
+    let name: String
+    let detail: String
+    let startedMs: UInt64?
+    @ViewBuilder let icon: () -> Glyph
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: M.gap) {
+            icon().frame(width: M.glyph, height: M.glyph)
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+            (Text(name).foregroundStyle(.primary)
+             + Text(detail.isEmpty ? "" : "  " + detail).font(.footnote).foregroundStyle(.secondary))
+                .font(.subheadline).lineLimit(1)
+            Spacer(minLength: 8)
+            if let startedMs {
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    Text(HelperRows.elapsed(since: startedMs, now: context.date))
+                        .font(.footnote.monospacedDigit()).foregroundStyle(.tertiary)
+                }
+            }
+        }
+        .frame(minHeight: 30)
+        .contentShape(Rectangle().inset(by: -7))
+    }
+}
+
+extension View {
+    /// Child rows start at their parent's text column, and so does the separator after them.
+    func childRowsColumn() -> some View {
+        padding(.leading, 30)
+            .alignmentGuide(.listRowSeparatorLeading) { _ in 30 }
     }
 }
 
