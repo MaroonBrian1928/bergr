@@ -27,6 +27,7 @@ enum DelegateAnnouncement {
 }
 
 struct DelegateAnnouncer: ViewModifier {
+    let sessions: SessionStore
     @Environment(HostStore.self) private var hosts
     @State private var showing = false
 
@@ -46,7 +47,7 @@ struct DelegateAnnouncer: ViewModifier {
                 showing = true
             }
             .sheet(isPresented: $showing) {
-                DelegateIntroSheet { showing = false }
+                DelegateIntroSheet(sessions: sessions) { showing = false }
                     // Marked once it is really on screen; closing it any way counts.
                     .onAppear { DelegateAnnouncement.markAnnounced() }
             }
@@ -54,7 +55,11 @@ struct DelegateAnnouncer: ViewModifier {
 }
 
 private struct DelegateIntroSheet: View {
+    let sessions: SessionStore
     let done: () -> Void
+    @Environment(HostStore.self) private var hosts
+    /// The content's height: the sheet is as tall as it, no taller.
+    @State private var height: CGFloat = 460
     @Environment(\.colorScheme) private var scheme
     @ActiveLook private var look
 
@@ -66,10 +71,7 @@ private struct DelegateIntroSheet: View {
                 example(palette)
                 Text("In any chat, type /delegate and a task. A second agent starts on it in the same folder, and shows up under that chat while it works.")
                     .fixedSize(horizontal: false, vertical: true)
-                Text("The agents you can pick are the herdr-core templates on that machine.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                StarterOffer(sessions: connected, accent: palette.accent)
                 Button(action: done) {
                     Text("Got It").frame(maxWidth: .infinity).padding(.vertical, 4)
                 }
@@ -78,15 +80,25 @@ private struct DelegateIntroSheet: View {
                 .foregroundStyle(palette.onAccent)
                 .accessibilityIdentifier("delegate-intro-done")
             }
-            .padding(24)
+            .padding([.horizontal, .top], 24)
+            // The home indicator's space comes below it already.
+            .padding(.bottom, 8)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         }
         .scrollBounceBehavior(.basedOnSize)
         #if os(iOS)
-        // Large as well: with big text it needs the room.
-        .presentationDetents([.medium, .large])
+        // Taller than the screen (big text): the system caps it, and it scrolls.
+        .presentationDetents([.height(height)])
         #else
-        .frame(width: 440, height: 380)
+        .frame(width: 440, height: min(height, 640))
         #endif
+    }
+
+    /// Connected machines, each once.
+    private var connected: [HostSession] {
+        let hidden = SameMachine.duplicates(hosts.hosts.map { ($0, sessions.existing($0.id)?.coreName) })
+        return hosts.hosts.filter { !hidden.keys.contains($0.id) }
+            .compactMap { sessions.existing($0.id) }.filter { $0.state == .connected }
     }
 
     /// The reply bar as it looks with the command typed.
@@ -117,5 +129,95 @@ private struct DelegateIntroSheet: View {
         }
         .accessibilityElement()
         .accessibilityLabel("Example: /delegate check my last commit")
+    }
+}
+
+/// Offers the starter agents for the machines that have none; else says where agents come from.
+private struct StarterOffer: View {
+    let sessions: [HostSession]
+    let accent: Color
+    @State private var missing: [HostSession] = []
+    @State private var adding = false
+    @State private var results: [Outcome] = []
+
+    private struct Outcome: Identifiable {
+        let id: UUID
+        let machine: String
+        let text: String
+        let ok: Bool
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if missing.isEmpty, results.isEmpty {
+                note("The agents you can pick are the herdr-core templates on that machine.")
+            }
+            ForEach(results) { result in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Image(systemName: result.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(result.ok ? .green : .orange)
+                        .accessibilityLabel(result.ok ? "Done" : "Failed")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(result.machine).fontWeight(.semibold)
+                        Text(result.text).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("starter-result")
+            }
+            if !missing.isEmpty {
+                note("\(missing.map(\.host.name).formatted(.list(type: .and))) \(missing.count == 1 ? "has" : "have") no agents to pick yet. Bergr can add some for what is installed there (Claude, Codex, Antigravity), as files in ~/.config/herdr-core/templates.")
+                Button {
+                    Task { await add() }
+                } label: {
+                    HStack(spacing: 8) {
+                        if adding { ProgressView().controlSize(.small) }
+                        Text(adding ? "Adding…" : "Add Starter Agents")
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 4)
+                }
+                .buttonStyle(.bordered)
+                .tint(accent)
+                .disabled(adding)
+                .accessibilityIdentifier("add-starters")
+            }
+        }
+        // Machines connect while it's open.
+        .task(id: sessions.map(\.host.id)) { await look() }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func look() async {
+        guard !adding else { return }
+        var found: [HostSession] = []
+        for session in sessions where !session.isWindowsHost {
+            // Only a machine that answered "none": not one that couldn't be asked.
+            if let list = try? await session.listTemplates(), list.isEmpty { found.append(session) }
+        }
+        guard !Task.isCancelled else { return }
+        missing = found
+    }
+
+    private func add() async {
+        adding = true
+        defer { adding = false }
+        var failed: [HostSession] = []
+        results = []
+        for session in missing {
+            do {
+                let names = try await StarterTemplates.seed(session)
+                results.append(Outcome(id: session.host.id, machine: session.host.name,
+                                       text: names.isEmpty ? "Already there" : "Added " + names.formatted(.list(type: .and)), ok: true))
+            } catch {
+                results.append(Outcome(id: session.host.id, machine: session.host.name, text: error.localizedDescription, ok: false))
+                failed.append(session)
+            }
+        }
+        missing = failed
     }
 }

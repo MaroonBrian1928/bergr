@@ -110,7 +110,11 @@ final class DelegateModel {
 
     func load(_ session: HostSession, last: String) async {
         guard templates?.isEmpty ?? true else { return }
-        let usable = await session.templates().filter { $0.error == nil }
+        guard let found = try? await session.listTemplates() else {
+            if case .starting = phase {} else { phase = .failed("Couldn't ask this machine for its agents. Try again once it's connected.") }
+            return
+        }
+        let usable = found.filter { $0.error == nil }
         if template == nil { template = DelegateCommand.preferred(usable.map(\.name), last: last) }
         // The one it would start comes first, so it's in view.
         templates = usable.filter { $0.name == template } + usable.filter { $0.name != template }
@@ -123,7 +127,8 @@ final class DelegateModel {
         phase = .starting(template ?? "agent")
         await load(session, last: last)
         guard let template else {
-            phase = .failed("This machine has no templates (~/.config/herdr-core/templates).")
+            phase = .failed(templates == nil ? "Couldn't ask this machine for its agents. Try again once it's connected."
+                                             : "This machine has no agents set up yet.")
             return false
         }
         phase = .starting(template)
@@ -147,6 +152,22 @@ final class DelegateModel {
     }
 
     func dismiss() { phase = .idle }
+
+    private(set) var seeding = false
+
+    /// Adds the starter templates (see `StarterTemplates`) and picks from them.
+    func seed(_ session: HostSession, last: String) async {
+        guard !seeding else { return }
+        seeding = true
+        defer { seeding = false }
+        do {
+            _ = try await StarterTemplates.seed(session)
+            phase = .idle
+            await load(session, last: last)
+        } catch {
+            phase = .failed(error.localizedDescription)
+        }
+    }
 }
 
 /// Above the reply bar: which agent `/delegate` starts, then how starting it went.
@@ -211,8 +232,19 @@ struct DelegateBar: View {
     @ViewBuilder private var choices: some View {
         if let templates = model.templates {
             if templates.isEmpty {
-                status { Image(systemName: "exclamationmark.triangle") } text: {
-                    Text("This machine has no templates (~/.config/herdr-core/templates).")
+                status { Image(systemName: "person.2.fill") } text: {
+                    Text("No agents set up on this machine yet.")
+                } trailing: {
+                    if model.seeding {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button("Add Starters") { Task { await model.seed(session, last: last) } }
+                            .fontWeight(.semibold)
+                            .foregroundStyle(palette.accent)
+                            .frame(minHeight: 44)
+                            .accessibilityHint("Adds templates for the agents installed there")
+                            .accessibilityIdentifier("delegate-add-starters")
+                    }
                 }
             } else {
                 ScrollView(.horizontal) {

@@ -87,14 +87,14 @@ struct RootView: View {
             main.modifier(TrustPrompt(sessions: sessions)).background { agentShortcuts }
                 .background { UsageAlertsHost(sessions: sessions) }
                 .modifier(LookAnnouncer())
-                .modifier(DelegateAnnouncer())
+                .modifier(DelegateAnnouncer(sessions: sessions))
                 .modifier(WrappedInviter(sessions: sessions))
         }
         #else
         main.modifier(TrustPrompt(sessions: sessions)).background { agentShortcuts }
             .background { UsageAlertsHost(sessions: sessions) }
             .modifier(LookAnnouncer())
-            .modifier(DelegateAnnouncer())
+            .modifier(DelegateAnnouncer(sessions: sessions))
             .modifier(WrappedInviter(sessions: sessions))
         #endif
     }

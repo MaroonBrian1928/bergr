@@ -120,8 +120,16 @@ final class HostSession {
     }
 
     func templates() async -> [TemplateInfo] {
-        (try? await connectedClient().templates()) ?? []
+        (try? await listTemplates()) ?? []
     }
+
+    /// Throws when the machine couldn't be asked, so "none" is only said when there are none.
+    func listTemplates() async throws -> [TemplateInfo] {
+        if host.isDemo, demoTemplatesMissing { return [] }
+        return try await connectedClient().templates()
+    }
+    /// `-bergr.demoNoTemplates YES`: the demo machine has no templates until some are added.
+    @ObservationIgnored var demoTemplatesMissing = debugFlag("bergr.demoNoTemplates")
 
     func label(_ address: String, _ labels: [String: String]) async throws {
         try await connectedClient().label(address, labels)
