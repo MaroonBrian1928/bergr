@@ -78,14 +78,14 @@ struct SubagentRows: View {
     var body: some View {
         let (shown, more) = SubagentStep.visible(feed.subagents)
         if !shown.isEmpty {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 0) {
                 ForEach(shown) { agent in
                     Button {
                         openThread?(SubagentThreadRequest(source: SubagentThreadSource(session: session, address: address), agent: agent))
                     } label: {
                         ChildRowLabel(name: agent.name, detail: SubagentStep.label(agent.summary),
                                       startedMs: agent.started.map { UInt64(max(0, $0.timeIntervalSince1970) * 1000) }) {
-                            Image(systemName: "person.2.badge.gearshape").font(.caption2).foregroundStyle(.secondary)
+                            Image(systemName: "person.2.badge.gearshape.fill")
                         }
                     }
                     .buttonStyle(.plain)
@@ -96,7 +96,7 @@ struct SubagentRows: View {
                 if more > 0 {
                     Text("+\(more) more").font(.footnote).foregroundStyle(.secondary)
                         .padding(.leading, ChildRowMetrics.glyph + ChildRowMetrics.gap)
-                        .frame(minHeight: 24)
+                        .frame(minHeight: ChildRowMetrics.height)
                 }
             }
             .childRowsColumn()
@@ -107,8 +107,10 @@ struct SubagentRows: View {
 /// One child row under an agent (a helper terminal or a sub-agent): a small glyph in the parent's
 /// text column, the name, what it's doing in a quieter color, and how long it has run at the end.
 enum ChildRowMetrics {
-    static let glyph: CGFloat = 14
-    static let gap: CGFloat = 8
+    static let glyph: CGFloat = 22
+    static let gap: CGFloat = 6
+    /// Tight enough to read as one group under the agent, with hit areas that don't overlap.
+    static let height: CGFloat = 36
 }
 
 struct ChildRowLabel<Glyph: View>: View {
@@ -117,24 +119,34 @@ struct ChildRowLabel<Glyph: View>: View {
     let detail: String
     let startedMs: UInt64?
     @ViewBuilder let icon: () -> Glyph
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: M.gap) {
-            icon().frame(width: M.glyph, height: M.glyph)
-                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
-            (Text(name).foregroundStyle(.primary)
-             + Text(detail.isEmpty ? "" : "  " + detail).font(.footnote).foregroundStyle(.secondary))
-                .font(.subheadline).lineLimit(1)
+            // A symbol keeps its own baseline, so it sits on the name's line like a letter.
+            icon().font(.footnote.weight(.semibold)).symbolRenderingMode(.monochrome)
+                .foregroundStyle(.secondary).frame(width: M.glyph)
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name).font(.subheadline)
+                    if !detail.isEmpty { Text(detail).font(.footnote).foregroundStyle(.secondary) }
+                }
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(name).font(.subheadline).lineLimit(1).layoutPriority(1)
+                    if !detail.isEmpty { Text(detail).font(.footnote).foregroundStyle(.secondary).lineLimit(1) }
+                }
+            }
             Spacer(minLength: 8)
             if let startedMs {
                 TimelineView(.periodic(from: .now, by: 30)) { context in
                     Text(HelperRows.elapsed(since: startedMs, now: context.date))
-                        .font(.footnote.monospacedDigit()).foregroundStyle(.tertiary)
+                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
         }
-        .frame(minHeight: 30)
-        .contentShape(Rectangle().inset(by: -7))
+        .frame(minHeight: M.height)
+        .contentShape(Rectangle())
     }
 }
 

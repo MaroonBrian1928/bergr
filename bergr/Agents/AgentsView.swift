@@ -508,9 +508,10 @@ struct HelperRows: View {
                     ChildRowLabel(name: AgentsOrdering.title(helper), detail: HelperRows.status(helper),
                                   startedMs: helper.createdMs) {
                         if ChatAgent.detect(helper) != nil {
-                            AgentLogo(kind: AgentKind.of(helper), size: 14)
+                            AgentLogo(kind: AgentKind.of(helper), size: 16)
+                                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5.5 }
                         } else {
-                            Image(systemName: "apple.terminal").font(.caption2).foregroundStyle(.secondary)
+                            Image(systemName: "apple.terminal")
                         }
                     }
                 }
