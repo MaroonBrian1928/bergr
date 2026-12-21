@@ -120,12 +120,16 @@ struct ChildRowLabel<Glyph: View>: View {
     let startedMs: UInt64?
     @ViewBuilder let icon: () -> Glyph
     @Environment(\.dynamicTypeSize) private var typeSize
+    /// Half the name font's cap height, scaled with Dynamic Type.
+    @ScaledMetric(relativeTo: .subheadline) private var capHalf: CGFloat = 5.3
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: M.gap) {
-            // A symbol keeps its own baseline, so it sits on the name's line like a letter.
+            // Centred on the name's capitals, not on its baseline: the sub-agent symbol's gear badge
+            // hangs below the baseline, so baseline alignment made it look low.
             icon().font(.footnote.weight(.semibold)).symbolRenderingMode(.monochrome)
                 .foregroundStyle(.secondary).frame(width: M.glyph)
+                .alignmentGuide(.firstTextBaseline) { d in d[VerticalAlignment.center] + capHalf }
             if typeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name).font(.subheadline)
