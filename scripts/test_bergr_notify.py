@@ -1606,7 +1606,13 @@ class TidyTests(unittest.TestCase):
         db = os.path.join(folder, cid + ".db")
         open(db, "w").close()
         self.assertEqual(find(self.term(app="antigravity"), [db, db + "-wal"]), (cid, db))
-        self.assertIsNone(find(self.term(app="antigravity"), [db, os.path.join(folder, "20771c16-775d.db")]))
+        other = os.path.join(folder, "20771c16-775d.db")
+        self.assertIsNone(find(self.term(app="antigravity"), [db, other]))
+        lock = lambda i: os.path.join(self.home, ".gemini", "antigravity-cli", "presence", i + ".lock")
+        self.assertEqual(find(self.term(app="antigravity"), [lock(cid)]), (cid, db), "its file isn't open")
+        self.assertEqual(find(self.term(app="antigravity"), [db, other, lock(cid)]), (cid, db), "after /clear")
+        self.assertIsNone(find(self.term(app="antigravity"), [db, lock("20771c16-775d")]), "its file is gone")
+        self.assertIsNone(find(self.term(app="antigravity"), [lock(cid), lock("20771c16-775d")]))
 
     def test_rejects_other_requests(self):
         for request in ({"do": "survey", "hours": 1}, {"do": "close", "hours": 0}, {"do": "set", "hours": 5}, {"do": "x"}):

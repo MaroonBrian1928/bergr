@@ -31,7 +31,7 @@ import urllib.parse
 import urllib.request
 
 # Bumped when the script changes; the app compares it with the installed copy to offer updates.
-VERSION = 34
+VERSION = 35
 CONFIG_PATH = os.path.expanduser("~/.config/bergr/push.json")
 # Windows: child processes (hc, curl, git) get no console window; the helper runs under pythonw.exe,
 # where each console child would otherwise flash a window.
@@ -2388,7 +2388,7 @@ def conversation(term, home=None, files=process_files):
         if not found and term.get("turn") == 0:
             return sid, ""  # never used: nothing to keep
         return (sid, found[0]) if len(found) == 1 else None
-    found = {}
+    found, present = {}, set()
     opened = [f.replace("\\", "/") for f in files(pid)]
     for path in opened:
         name = os.path.basename(path)
@@ -2400,6 +2400,13 @@ def conversation(term, home=None, files=process_files):
             m = re.fullmatch(r"([A-Za-z0-9_-]+)\.db(?:-wal|-shm)?", name)
             if m and CONVERSATION_ID.fullmatch(m.group(1)):
                 found[m.group(1)] = os.path.join(os.path.dirname(path), m.group(1) + ".db")
+        elif "/antigravity-cli/presence/" in path and name.endswith(".lock") and CONVERSATION_ID.fullmatch(name[:-5]):
+            present.add(name[:-5])
+    if present:
+        # Antigravity (CLI 1.6.1) holds a lock named after the conversation it's in, and only that one
+        # (v35); the files of earlier ones stay open after /clear, or none is open for a while.
+        folder = os.path.join(home, ".gemini", "antigravity-cli", "conversations")
+        found = {cid: os.path.join(folder, cid + ".db") for cid in present}
     if not found:
         # Neither keeps its file open all the time: the id it was started with, if that conversation
         # was still written to when the agent last finished (it can have switched to another since).
