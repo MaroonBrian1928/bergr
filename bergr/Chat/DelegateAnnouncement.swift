@@ -73,11 +73,7 @@ private struct DelegateIntroSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                 StarterOffer(sessions: connected, accent: palette.accent)
                 #if os(iOS)
-                VStack(alignment: .leading, spacing: 6) {
-                    EndDelegatedToggle().font(.subheadline).tint(palette.accent)
-                    Text(EndDelegatedToggle.note)
-                        .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+                EndDelegatedToggle().font(.subheadline).tint(palette.accent)
                 #endif
                 Button(action: done) {
                     Text("Got It").frame(maxWidth: .infinity).padding(.vertical, 4)

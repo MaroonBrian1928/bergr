@@ -59,6 +59,36 @@ struct NotificationPrefsTests {
         #expect(NotificationPrefs.load(suite).payload(host: nil)["endDelegated"] as? Bool == true)
     }
 
+    @Test func endDelegatedIsSharedByBothBuilds() {
+        let dev = UserDefaults(suiteName: "dev-\(UUID().uuidString)")!, release = UserDefaults(suiteName: "release-\(UUID().uuidString)")!
+        let shared = UserDefaults(suiteName: "group-\(UUID().uuidString)")!
+        // Turned on while each build kept its own: carried over once, and not by the build that has it off.
+        var p = NotificationPrefs()
+        p.endDelegated = true
+        p.save(release)
+        NotificationPrefs.shareEndDelegated(from: dev, to: shared)
+        #expect(!NotificationPrefs.load(dev, shared: shared).endDelegated)
+        #expect(NotificationPrefs.load(release, shared: shared).endDelegated)
+        NotificationPrefs.shareEndDelegated(from: release, to: shared)
+        #expect(NotificationPrefs.load(dev, shared: shared).endDelegated)
+        // Turned off in either: off in both, and it stays off.
+        shared.set(false, forKey: NotificationPrefs.endDelegatedKey)
+        NotificationPrefs.shareEndDelegated(from: release, to: shared)
+        #expect(!NotificationPrefs.load(release, shared: shared).endDelegated)
+    }
+
+    @Test func endDelegatedSaysWhichMachinesTookIt() {
+        let say = PushRegistration.endDelegatedSummary
+        #expect(say(true, [("studio", "ok 1 33\n"), ("buildbox", "hi\nok 2 34")]) == "On for studio and buildbox.")
+        #expect(say(true, [("studio", "ok 1 33"), ("old", "ok 1 31")]) == "On for studio. Needs the helper update first: old.")
+        #expect(say(false, [("old", "ok 1 31")]) == "Off for old.")
+        #expect(say(true, [("a", "ok 0 33"), ("b", nil)]) == "No helper on a. Couldn't reach b.")
+        #expect(say(true, []) == "Saved. Your machines get it when they connect.")
+        if let folder = ProcessInfo.processInfo.environment["BERGR_SHOTS"] {
+            try? PushRegistration.endDelegatedScript.write(toFile: folder + "/enddelegated.py", atomically: true, encoding: .utf8)
+        }
+    }
+
     @Test func kindSwitches() {
         var p = NotificationPrefs()
         p.finished = false

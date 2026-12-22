@@ -17,6 +17,17 @@ final class HelperSheetShotsTests: XCTestCase {
                 sleep(1)
                 try app.screenshot().pngRepresentation.write(
                     to: URL(fileURLWithPath: folder).appendingPathComponent("helper-sheet-\(mode)-\(appearance).png"))
+                let end = app.switches["end-delegated"].firstMatch
+                XCTAssertTrue(end.waitForExistence(timeout: 5) && end.isHittable, "in view without scrolling")
+                if mode == "choose" {
+                    let before = end.value as? String
+                    end.switches.firstMatch.tap()
+                    XCTAssertNotEqual(end.value as? String, before)
+                    sleep(1)
+                    try app.screenshot().pngRepresentation.write(
+                        to: URL(fileURLWithPath: folder).appendingPathComponent("helper-sheet-on-\(appearance).png"))
+                    end.switches.firstMatch.tap()
+                }
                 app.terminate()
             }
         }

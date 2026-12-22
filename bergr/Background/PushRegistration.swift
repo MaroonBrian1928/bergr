@@ -323,8 +323,105 @@ final class PushRegistration {
         guard Delivery.helperSupported, !started else { return }
         started = true
         self.sessions = sessions
+        NotificationPrefs.shareEndDelegated()
         if enabled { register() }
         observe()
+        #if os(iOS)
+        // The other Bergr on this phone may have changed what they share.
+        Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: UIApplication.didBecomeActiveNotification) {
+                self?.alertsChanged()
+            }
+        }
+        #endif
+    }
+
+    // MARK: End delegated agents
+
+    /// Whether some Bergr on this phone is registered with the helpers, which do the ending.
+    var canEndDelegated: Bool { enabled || (PushOwner.owner != nil && !PushOwner.isMine) }
+
+    @ObservationIgnored private var endDelegatedTask: Task<String?, Never>?
+
+    /// Saves the choice for both Bergrs and writes it to every connected machine now, whichever of
+    /// them is registered there; says how that went. Others get it when the registered one connects.
+    func setEndDelegated(_ on: Bool) async -> String? {
+        var prefs = Delivery.prefs
+        prefs.endDelegated = on
+        NotificationPrefs.sharedDefaults?.set(on, forKey: NotificationPrefs.endDelegatedKey)
+        Delivery.prefs = prefs
+        guard !isolated, let sessions else { return nil }
+        // One after the other, so the last tap is what stays.
+        let before = endDelegatedTask
+        let task = Task { () -> String? in
+            _ = await before?.value
+            let targets = sessions.ids.compactMap { sessions.existing($0) }.filter { $0.state == .connected && $0.canRunCommands }
+            var seen = Set<String>()
+            var results: [(name: String, output: String?)] = []
+            for session in targets where seen.insert(session.host.name).inserted {
+                let command = Self.pythonCommand(code: Self.endDelegatedScript, argument: on ? "1" : "0", windows: session.isWindowsHost)
+                results.append((session.host.name, await Self.output(command, on: session)))
+            }
+            return Self.endDelegatedSummary(on: on, results)
+        }
+        endDelegatedTask = task
+        return await task.value
+    }
+
+    /// Sets the pref on this phone's entries in push.json; prints "ok <entries> <helper version>".
+    nonisolated static let endDelegatedScript = """
+    import json, os, re, sys, tempfile
+    on = sys.argv[1] == "1"
+    d = os.path.expanduser("~/.config/bergr")
+    f = os.path.join(d, "push.json")
+    try:
+        with open(f) as fh:
+            c = json.load(fh)
+    except FileNotFoundError:
+        c = {}
+    n = 0
+    for x in (c.get("devices") or []) if isinstance(c, dict) else []:
+        if isinstance(x, dict) and isinstance(x.get("prefs"), dict):
+            x["prefs"]["endDelegated"] = on
+            n += 1
+    if n:
+        fd, tmp = tempfile.mkstemp(dir=d)
+        with os.fdopen(fd, "w") as fh:
+            json.dump(c, fh, indent=2)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, f)
+    v = 0
+    for p in ("~/.local/bin/bergr-notify", os.path.join(os.environ.get("LOCALAPPDATA", "~"), "bergr", "bergr-notify.py")):
+        try:
+            with open(os.path.expanduser(p), encoding="utf-8") as fh:
+                m = re.search(r"^VERSION = (\\d+)", fh.read(), re.M)
+            v = int(m.group(1)) if m else 0
+            break
+        except OSError:
+            pass
+    print("ok", n, v)
+    """
+
+    nonisolated static let endDelegatedHelperVersion = 33
+
+    /// "On for studio. buildbox needs the helper update."
+    nonisolated static func endDelegatedSummary(on: Bool, _ results: [(name: String, output: String?)]) -> String {
+        var done: [String] = [], old: [String] = [], none: [String] = [], failed: [String] = []
+        for (name, output) in results {
+            let line = output?.split(whereSeparator: \.isNewline).last { $0.hasPrefix("ok ") }
+            let numbers = (line ?? "").split(separator: " ").compactMap { Int($0) }
+            if numbers.count != 2 { failed.append(name) }
+            else if numbers[0] == 0 || numbers[1] == 0 { none.append(name) }
+            else if on, numbers[1] < endDelegatedHelperVersion { old.append(name) }
+            else { done.append(name) }
+        }
+        func list(_ names: [String]) -> String { names.formatted(.list(type: .and)) }
+        var lines: [String] = []
+        if !done.isEmpty { lines.append("\(on ? "On" : "Off") for \(list(done)).") }
+        if !old.isEmpty { lines.append("Needs the helper update first: \(list(old)).") }
+        if !none.isEmpty { lines.append("No helper on \(list(none)).") }
+        if !failed.isEmpty { lines.append("Couldn't reach \(list(failed)).") }
+        return lines.isEmpty ? "Saved. Your machines get it when they connect." : lines.joined(separator: " ")
     }
 
     private func observe() {

@@ -44,8 +44,25 @@ struct NotificationPrefs: Codable, Equatable, Sendable {
 
     nonisolated static func muteKey(host: UUID, address: String) -> String { "\(host.uuidString)|\(address)" }
 
-    nonisolated static func load(_ defaults: UserDefaults = .standard) -> NotificationPrefs {
-        defaults.data(forKey: storageKey).flatMap { try? JSONDecoder().decode(NotificationPrefs.self, from: $0) } ?? NotificationPrefs()
+    nonisolated static func load(_ defaults: UserDefaults = .standard, shared: UserDefaults? = sharedDefaults) -> NotificationPrefs {
+        var prefs = defaults.data(forKey: storageKey).flatMap { try? JSONDecoder().decode(NotificationPrefs.self, from: $0) } ?? NotificationPrefs()
+        if defaults === UserDefaults.standard || shared !== sharedDefaults, let on = shared?.object(forKey: endDelegatedKey) as? Bool {
+            prefs.endDelegated = on
+        }
+        return prefs
+    }
+
+    /// `endDelegated` is about the machines, not about this build's alerts: both Bergrs on a phone
+    /// (dev and TestFlight) share it, since only one of them is registered with the helpers.
+    nonisolated static let endDelegatedKey = "bergr.endDelegated"
+    nonisolated static let sharedDefaults: UserDefaults? = debugFlag("bergr.demo")
+        ? nil : BergrAppGroup.id.flatMap { UserDefaults(suiteName: $0) }
+
+    /// Once: the choice made while each build kept its own.
+    nonisolated static func shareEndDelegated(from own: UserDefaults = .standard, to shared: UserDefaults? = sharedDefaults) {
+        if let shared, shared.object(forKey: endDelegatedKey) == nil, load(own, shared: nil).endDelegated {
+            shared.set(true, forKey: endDelegatedKey)
+        }
     }
 
     nonisolated func save(_ defaults: UserDefaults = .standard) {

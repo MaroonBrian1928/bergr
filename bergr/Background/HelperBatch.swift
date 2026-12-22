@@ -133,6 +133,9 @@ struct HelperUpdateSheet: View {
             List {
                 Section {
                     ForEach(batch.rows) { row in rowView(row) }
+                } header: {
+                    // The switches beside the names only pick machines.
+                    if !batch.started { Text("Machines to update") }
                 } footer: {
                     Text(batch.finished ? batch.summary
                          : "The helper watches your agents with herdr-core and alerts you when one needs you. It runs as a user service, never as root.")
@@ -186,6 +189,10 @@ struct HelperUpdateSheet: View {
 
     @ViewBuilder private var buttons: some View {
         VStack(spacing: 8) {
+            // Beside the button, not in the list: with many machines it would be out of sight.
+            #if os(iOS)
+            EndDelegatedToggle(helpersReady: batch.finished).padding(.bottom, 8)
+            #endif
             if !batch.started {
                 Button { push.updateAllHelpers() } label: {
                     Text(Self.actionTitle(batch.rows.map { ($0.selected, $0.installed == nil) }))

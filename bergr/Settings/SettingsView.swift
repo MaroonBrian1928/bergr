@@ -209,11 +209,9 @@ struct SettingsView: View {
 
                 #if os(iOS)
                 Section {
-                    EndDelegatedToggle().frame(minHeight: 44)
+                    EndDelegatedToggle().padding(.vertical, 4)
                 } header: {
                     Text("Delegated agents")
-                } footer: {
-                    Text(EndDelegatedToggle.note)
                 }
                 #endif
 
