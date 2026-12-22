@@ -1,8 +1,9 @@
 import HerdrKit
 import SwiftUI
 
-/// `/delegate <task>` in the reply field (also ⋯ → "Start Agent…"): a worker agent from one of the machine's templates, started
-/// under this chat's terminal (`terminal.run` with `parent`), in its folder, so it nests there as a helper.
+/// `/delegate <task>` in the reply field (also ⋯ → "Start Agent…"): a worker agent from one of the machine's templates, under
+/// this chat's terminal and in its folder, so it nests there as a helper. Either this chat's agent briefs and starts it (it
+/// knows what the task is about, see `brief`), or Bergr does directly (`terminal.run` with `parent`), with the task alone.
 enum DelegateCommand {
     static let name = "/delegate"
     static let command = ChatFeed.Command(name: name, description: "Start a helper agent")
@@ -44,6 +45,39 @@ enum DelegateCommand {
         let rest = text.dropFirst(name.count)
         guard rest.first.map(\.isWhitespace) ?? true else { return nil }
         return rest.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Kept in `delegate.through`: this chat's agent briefs the helper (the default), or it's started directly.
+    static let throughKey = "delegate.through"
+
+    /// What this chat's agent is sent, to brief and run the helper itself.
+    static func brief(template: String, task: String) -> String {
+        """
+        Delegate this to a `\(template)` helper:
+
+        \(task)\(briefing) what this is for, the files and decisions that matter, what to look for, and what to leave alone (including anything you are changing). If the work splits into independent parts, start one helper per part.
+
+        Put the brief in a temporary file and start the helper with herdr-core:
+        hc run --bg --name <short-name> \(template) "Parent: $HC_TERMINAL_ID. $(cat <brief file>)"
+
+        Carry on with other work if you have any. Then `hc wait <short-name>`, read its answer with `hc read <short-name> --lines 100000`, check it, and tell me the result. End it with `hc kill <short-name>` once you're done with it.
+        """
+    }
+
+    private static let briefing = "\n\nIt can't see this conversation, so write its brief yourself:"
+
+    /// The template and task of a message made by `brief`; the chat shows those, not the instructions.
+    static func briefed(_ message: String) -> (template: String, task: String)? {
+        let start = "Delegate this to a `", middle = "` helper:\n\n"
+        guard message.hasPrefix(start), let end = message.range(of: briefing, options: .backwards),
+              let split = message.range(of: middle, range: message.index(message.startIndex, offsetBy: start.count)..<message.endIndex), split.upperBound <= end.lowerBound else { return nil }
+        return (String(message[message.index(message.startIndex, offsetBy: start.count)..<split.lowerBound]),
+                String(message[split.upperBound..<end.lowerBound]))
+    }
+
+    /// A message as its sender typed it: `/delegate <task>` for one made by `brief`, else unchanged.
+    static func asTyped(_ message: String) -> String {
+        briefed(message).map { name + " " + $0.task } ?? message
     }
 
     /// `terminal.run` for a template: the template name and the task as argv, never a shell line.
@@ -125,12 +159,7 @@ final class DelegateModel {
     func start(task: String, session: HostSession, parent: Terminal, last: String) async -> Bool {
         if case .starting = phase { return false }
         phase = .starting(template ?? "agent")
-        await load(session, last: last)
-        guard let template else {
-            phase = .failed(templates == nil ? "Couldn't ask this machine for its agents. Try again once it's connected."
-                                             : "This machine has no agents set up yet.")
-            return false
-        }
+        guard let template = await chosen(session, last: last) else { return false }
         phase = .starting(template)
         do {
             let started = try await session.run(DelegateCommand.request(
@@ -152,6 +181,16 @@ final class DelegateModel {
     }
 
     func dismiss() { phase = .idle }
+
+    /// The chosen template, once the machine's are known; nil (and why, in the bar) when there is none.
+    func chosen(_ session: HostSession, last: String) async -> String? {
+        await load(session, last: last)
+        if template == nil {
+            phase = .failed(templates == nil ? "Couldn't ask this machine for its agents. Try again once it's connected."
+                                             : "This machine has no agents set up yet.")
+        }
+        return template
+    }
 
     private(set) var seeding = false
 
@@ -246,47 +285,8 @@ struct DelegateBar: View {
                             .accessibilityIdentifier("delegate-add-starters")
                     }
                 }
-            } else {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(templates) { chip($0) }
-                    }
-                    .padding(.horizontal, 12)
-                }
-                .scrollIndicators(.hidden)
-                .padding(.bottom, 6)
-                if let about = templates.first(where: { $0.name == model.template })?.description, !about.isEmpty {
-                    Text(about)
-                        .font(.caption)
-                        .foregroundStyle(palette.secondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 6)
-                }
             }
-        } else {
-            status { ProgressView().controlSize(.small) } text: { Text("Loading agents…") }
         }
-    }
-
-    private func chip(_ info: TemplateInfo) -> some View {
-        let chosen = info.name == model.template
-        return Button {
-            model.template = info.name
-            last = info.name
-        } label: {
-            Text(info.name)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(chosen ? palette.onAccent : palette.text)
-                .padding(.horizontal, 14)
-                .frame(minHeight: 36)
-                .background(chosen ? palette.accent : palette.bubble, in: Capsule())
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(chosen ? .isSelected : [])
-        .accessibilityHint(info.description)
-        .accessibilityIdentifier("delegate-template-" + info.name)
     }
 
     private var dismissButton: some View {
@@ -306,9 +306,64 @@ struct DelegateBar: View {
         }
         .font(.footnote)
         .buttonStyle(.plain)
-        .foregroundStyle(palette.secondary)
-        .frame(minHeight: 36)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 4)
+        .foregroundStyle(palette.text)
+        .padding(.leading, 16)
+        .padding(.trailing, 10)
+        .frame(minHeight: 44)
+        // The conversation scrolls behind it.
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 8)
+    }
+}
+
+/// Over the text while `/delegate` is typed: which agent it goes to, and who starts it, in one menu.
+struct DelegateMenu: View {
+    let model: DelegateModel
+    /// This chat's agent, by name.
+    let agent: String
+    let palette: ChatPalette
+    @AppStorage("delegate.template") private var last = ""
+    @AppStorage(DelegateCommand.throughKey) private var through = true
+
+    var body: some View {
+        Menu {
+            Section {
+                Toggle(isOn: $through) {
+                    Text("Brief Through \(agent)")
+                    Text("Adds context and reports back")
+                }
+            }
+            // Toggles, not a Picker: a picker lists each description as a choice of its own.
+            Section("Agent") {
+                ForEach(model.templates ?? []) { info in
+                    Toggle(isOn: Binding(get: { model.template == info.name }, set: { _ in model.template = info.name; last = info.name })) {
+                        Text(info.name)
+                        if !info.description.isEmpty { Text(info.description) }
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "person.2.fill")
+                Text(title).lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down").imageScale(.small)
+            }
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(palette.accent)
+            .frame(minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .menuOrder(.fixed)
+        .buttonStyle(.plain)
+        .disabled(model.templates?.isEmpty ?? true)
+        .accessibilityLabel("Agent: \(title)")
+        .accessibilityHint("Chooses the agent, and whether \(agent) briefs it")
+        .accessibilityIdentifier("delegate-mode")
+    }
+
+    private var title: String {
+        guard let name = model.template else { return model.templates == nil ? "Loading agents…" : "No agents yet" }
+        return through ? "\(name) via \(agent)" : name
     }
 }

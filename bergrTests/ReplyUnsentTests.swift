@@ -23,6 +23,14 @@ import Testing
         #expect(rig.outbox.replies.isEmpty)
     }
 
+    @Test func aDelegatedTaskComesBackAsTyped() {
+        let rig = rig()
+        rig.state = "working"
+        _ = rig.send(DelegateCommand.brief(template: "w", task: "check it"))
+        rig.outbox.cancelAll()
+        #expect(ReplyDrafts.text(for: "m|a", in: d) == "/delegate check it")
+    }
+
     @Test func enteredQueuedReplyStaysOutOfTheDraft() async {
         let rig = rig()
         rig.state = "working"

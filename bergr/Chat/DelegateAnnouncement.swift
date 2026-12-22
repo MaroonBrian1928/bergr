@@ -69,7 +69,7 @@ private struct DelegateIntroSheet: View {
             VStack(alignment: .leading, spacing: 18) {
                 Text("Hand off a task with /delegate").font(.title2.bold())
                 example(palette)
-                Text("In any chat, type /delegate and a task. A second agent starts on it in the same folder, and shows up under that chat while it works.")
+                Text("In any chat, type /delegate and a task. Your agent briefs a second one with what it knows, then reports back. Tap the name to pick another agent, or to skip the briefing.")
                     .fixedSize(horizontal: false, vertical: true)
                 StarterOffer(sessions: connected, accent: palette.accent)
                 #if os(iOS)
@@ -106,16 +106,15 @@ private struct DelegateIntroSheet: View {
 
     /// The reply bar as it looks with the command typed.
     private func example(_ palette: ChatPalette) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text("reviewer").foregroundStyle(palette.onAccent)
-                    .padding(.horizontal, 12).padding(.vertical, 7)
-                    .background(palette.accent, in: Capsule())
-                Text("worker").foregroundStyle(palette.text)
-                    .padding(.horizontal, 12).padding(.vertical, 7)
-                    .background(palette.bubble, in: Capsule())
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 5) {
+                Image(systemName: "person.2.fill")
+                Text("reviewer via Claude")
+                Image(systemName: "chevron.up.chevron.down").imageScale(.small)
             }
-            .font(.footnote.weight(.semibold))
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(palette.accent)
+            .padding(.leading, 16)
             HStack(spacing: 8) {
                 (Text("/delegate").fontWeight(.semibold).foregroundStyle(palette.accent)
                     + Text(" check my last commit").foregroundStyle(palette.text))
@@ -126,10 +125,11 @@ private struct DelegateIntroSheet: View {
                     .frame(width: 30, height: 30)
                     .background(palette.accent, in: Circle())
             }
-            .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 8)
-            .background(palette.background, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(palette.border))
+            .padding(.leading, 16).padding(.trailing, 8)
         }
+        .padding(.top, 12).padding(.bottom, 8)
+        .background(palette.background, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(palette.border))
         .accessibilityElement()
         .accessibilityLabel("Example: /delegate check my last commit")
     }

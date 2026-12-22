@@ -60,7 +60,7 @@ final class DelegateShotsTests: XCTestCase {
         sleep(1)
         try shot(app, "starters-bar")
         starters.tap()
-        XCTAssertTrue(app.buttons["delegate-template-worker"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == 'delegate-mode' AND label CONTAINS 'worker'")).firstMatch.waitForExistence(timeout: 10))
     }
 
     /// The chat's ⋯ menu (a UIKit button, see StableMenuButton): its rows do what they say.
@@ -103,7 +103,7 @@ final class DelegateShotsTests: XCTestCase {
         XCTAssertTrue(more.waitForExistence(timeout: 15))
         more.tap()
         app.buttons["Start Agent…"].tap()
-        XCTAssertTrue(app.buttons["delegate-template-worker"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == 'delegate-mode' AND label CONTAINS 'worker'")).firstMatch.waitForExistence(timeout: 10))
     }
 
     @MainActor
@@ -137,8 +137,25 @@ final class DelegateShotsTests: XCTestCase {
         for appearance in ["light", "dark"] {
             let app = XCUIApplication()
             app.launchArguments += ["-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-bergr.demo", "YES",
-                                    "-appearance", appearance, "-delegate.template", "worker"]
+                                    "-appearance", appearance, "-delegate.template", "worker",
+                                    // A look with a gradient: what floats over the chat must stay readable.
+                                    "-theme.light", "miami-light", "-theme.dark", "miami"]
             app.launch()
+            // The choice is remembered: back to the default for the next run.
+            defer {
+                app.launch()
+                openDemoRow("t21", in: app)
+                let field = app.descendants(matching: .any)["reply-field"].firstMatch
+                if field.waitForExistence(timeout: 15) {
+                    field.tap(); field.typeText("/delegate ")
+                    let menu = app.buttons["delegate-mode"].firstMatch
+                    if menu.waitForExistence(timeout: 10), !menu.label.contains("via") {
+                        menu.tap()
+                        app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Brief Through'")).firstMatch.tap()
+                    }
+                }
+                app.terminate()
+            }
             func shot(_ name: String) throws {
                 guard !folder.isEmpty else { return }
                 try app.screenshot().pngRepresentation.write(
@@ -154,11 +171,30 @@ final class DelegateShotsTests: XCTestCase {
             try shot("suggest")
             field.typeText("egate")
             app.buttons["send-button"].tap()  // no task yet: only asks for it
-            XCTAssertTrue(app.buttons["delegate-template-worker"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == 'delegate-mode' AND label CONTAINS 'worker'")).firstMatch.waitForExistence(timeout: 10))
             field.typeText("Review the open changes")
             XCTAssertTrue(app.descendants(matching: .any)["delegate-mode"].firstMatch.exists, "marked as Bergr's own")
             sleep(1)
             try shot("typing")
+            // Through the chat's agent (the default): it gets the task and how to brief a helper.
+            app.buttons["send-button"].tap()
+            let asked = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH '/delegate Review the open'")).firstMatch
+            XCTAssertTrue(asked.waitForExistence(timeout: 10))
+            XCTAssertFalse(app.buttons["Open"].exists, "nothing started by Bergr")
+            sleep(1)
+            try shot("through")
+            // Directly: Bergr starts it.
+            field.tap()
+            field.typeText("/delegate Review the open changes")
+            app.buttons["delegate-mode"].firstMatch.tap()
+            let through = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Brief Through'")).firstMatch
+            XCTAssertTrue(through.waitForExistence(timeout: 5))
+            sleep(1)
+            try shot("menu")
+            through.tap()
+            sleep(1)
+            XCTAssertFalse(app.buttons["delegate-mode"].firstMatch.label.contains("via"))
+            try shot("direct")
             app.buttons["send-button"].tap()
             XCTAssertTrue(app.buttons["Open"].waitForExistence(timeout: 15), "it started, without a sheet")
             XCTAssertTrue(field.exists)

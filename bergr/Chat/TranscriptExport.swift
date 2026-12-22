@@ -18,7 +18,7 @@ enum TranscriptExport {
                 steps.append(toolLine(name: name, summary: summary))
             case .user(let text):
                 flushSteps()
-                if let body = trimmed(text) { sections.append("## You\n\n" + body) }
+                if let body = trimmed(DelegateCommand.asTyped(text)) { sections.append("## You\n\n" + body) }
             case .assistant(let text, _):
                 flushSteps()
                 if let body = trimmed(text) { sections.append("## \(agent)\n\n" + body) }

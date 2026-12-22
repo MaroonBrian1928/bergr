@@ -37,6 +37,7 @@ struct ChatView: View {
     /// `/delegate`: which agent, and how starting it went (see `DelegateBar`).
     @State private var delegating = DelegateModel()
     @AppStorage("delegate.template") private var delegateTemplate = ""
+    @AppStorage(DelegateCommand.throughKey) private var delegateThrough = true
     /// Opened from the limit bar (the agent is out of usage), not the ⋯ menu.
     @State private var handOffAtLimit = false
     @State private var openedFile: FileRef?
@@ -812,9 +813,9 @@ struct ChatView: View {
                             if state == "working", reply.phase != .failed, !reply.payload.isShellCommand {
                                 Button("Send Now", systemImage: "bolt.fill") { pushNow() }
                             }
-                            copyButton(reply.text)
+                            copyButton(DelegateCommand.asTyped(reply.text))
                         }
-                        .accessibilityLabel(reply.phase == .failed ? "Not delivered: \(reply.text)" : "Sending: \(reply.text)")
+                        .accessibilityLabel((reply.phase == .failed ? "Not delivered: " : "Sending: ") + DelegateCommand.asTyped(reply.text))
                 }
                 if reply.phase == .unconfirmed {
                     Label(reply.payload.isShellCommand ? "Command result unconfirmed" : "Delivery unconfirmed",
@@ -873,9 +874,9 @@ struct ChatView: View {
                                 if state == "working" {
                                     Button("Send Now", systemImage: "bolt.fill") { pushNow() }
                                 }
-                                copyButton(parts.text)
+                                copyButton(DelegateCommand.asTyped(parts.text))
                             }
-                            .accessibilityLabel("Queued: \(parts.text)")
+                            .accessibilityLabel("Queued: \(DelegateCommand.asTyped(parts.text))")
                     }
                     Label("Queued, the agent reads it after this step", systemImage: "clock")
                         .font(.caption)
@@ -1831,7 +1832,7 @@ struct ChatView: View {
                     }
                     if !parts.text.isEmpty || parts.paths.isEmpty {
                         UserBubble(text: parts.text, palette: palette)
-                            .contextMenu { copyButton(parts.text) }
+                            .contextMenu { copyButton(DelegateCommand.asTyped(parts.text)) }
                     }
                 }
             case .assistant(let text, let blocks):
@@ -2087,7 +2088,7 @@ struct ChatView: View {
     /// The reply starts with `!`: the agents run it as a shell command.
     private var shellMode: Bool { draft.hasPrefix("!") && attachments.isEmpty }
 
-    /// The reply is Bergr's `/delegate`: it starts a helper instead of going to this agent.
+    /// The reply is Bergr's `/delegate`: it starts a helper, through this agent or directly.
     private var delegateMode: Bool { session != nil && terminal != nil && DelegateCommand.task(sending: draft) != nil }
 
     private var inputBar: some View {
@@ -2105,13 +2106,11 @@ struct ChatView: View {
             }
             if delegateMode {
                 // Bergr's command, not one of the agent's: say where it goes.
-                Label("Starts a helper, not sent to \(agent.displayName)", systemImage: "person.2.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(palette.accent)
+                DelegateMenu(model: delegating, agent: agent.displayName, palette: palette)
                     .padding(.horizontal, 16)
-                    .padding(.top, 10)
+                    .padding(.top, 4)
+                    .padding(.bottom, -10)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    .accessibilityIdentifier("delegate-mode")
             }
             if let open = openCodexQuestion, !shellMode {
                 HStack(spacing: 8) {
@@ -2365,8 +2364,28 @@ struct ChatView: View {
     /// `interrupting`: stop the agent first (Esc), then send, instead of queueing behind its work.
     private func send(interrupting: Bool = false) {
         var text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Bergr's own command: starts a helper, never typed to the agent.
-        if let session, let terminal, let task = DelegateCommand.task(sending: text) {
+        // What goes back in the field when it can't be sent.
+        let typed = text
+        // Bergr's own command, never typed to the agent as it stands: the agent is asked to brief
+        // the helper, or Bergr starts it.
+        if delegateThrough, let session, terminal != nil, let task = DelegateCommand.task(sending: text) {
+            guard !task.isEmpty else { draft = DelegateCommand.name + " "; return }
+            guard canType else { return }
+            // It would land in the question or approval, and Return could accept it.
+            guard openCodexQuestion == nil, !needsYou, !model.inLogin else {
+                sendError = "\(agent.displayName) is waiting for an answer. Answer it first, or turn off Brief Through \(agent.displayName)."
+                return
+            }
+            guard let template = delegating.template else {
+                let asked = draft
+                Task {
+                    if await delegating.chosen(session, last: delegateTemplate) != nil, draft == asked, delegateThrough { send(interrupting: interrupting) }
+                }
+                return
+            }
+            delegating.dismiss()
+            text = DelegateCommand.brief(template: template, task: task)
+        } else if let session, let terminal, let task = DelegateCommand.task(sending: text) {
             // Nothing to do yet: the bar shows the agents while the task is typed.
             guard !task.isEmpty else { draft = DelegateCommand.name + " "; return }
             guard attachments.isEmpty else { sendError = "A helper can't be given images. Remove them, then send again."; return }
@@ -2439,7 +2458,7 @@ struct ChatView: View {
             sendError = "Couldn't send the image: \(error.localizedDescription)"
             // Back in the box only if nothing new was typed there meanwhile.
             if draft.isEmpty && attachments.isEmpty {
-                draft = text
+                draft = typed
                 attachments = images
             }
         }
@@ -2474,13 +2493,27 @@ struct UserBubble: View {
         #if DEBUG
         let _ = RenderProbe.hit("UserBubble")
         #endif
-        Text(text)
+        content
             .foregroundStyle(palette.text)
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .background(palette.bubble, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.leading, 56)
+    }
+
+    /// A `/delegate` through the agent reads as it was typed, not as the instructions it became.
+    @ViewBuilder private var content: some View {
+        if let asked = DelegateCommand.briefed(text) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("\(Text(DelegateCommand.name).fontWeight(.semibold).foregroundStyle(palette.accent)) \(asked.task)")
+                Label(asked.template, systemImage: "person.2.fill")
+                    .font(.caption)
+                    .foregroundStyle(palette.secondary)
+            }
+        } else {
+            Text(text)
+        }
     }
 }
 

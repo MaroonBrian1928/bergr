@@ -274,7 +274,7 @@ struct ReplyEnvironment {
                 if !reply.entered { reply.set(.unconfirmed) }
                 pending.append(reply)
             } else if !reply.entered || reply.phase == .failed {
-                lost.append(reply.payload.typed)
+                lost.append(DelegateCommand.asTyped(reply.payload.typed))
             }
         }
         ReplyDrafts.restore(lost, for: draftKey, in: defaults)

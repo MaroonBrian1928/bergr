@@ -325,7 +325,7 @@ final class HostSession {
         guard let feed = feeds[address]?.feed ?? pausedFeeds[address]?.feed else { return nil }
         let lines: [DigestLine] = feed.items.compactMap { item in
             switch item.kind {
-            case .user(let text): DigestLine(role: .user, text: text)
+            case .user(let text): DigestLine(role: .user, text: DelegateCommand.asTyped(text))
             case .assistant(let text, _): DigestLine(role: .assistant, text: text)
             case .tool(let name, let summary): DigestLine(role: .tool, text: "\(name) \(summary)")
             default: nil

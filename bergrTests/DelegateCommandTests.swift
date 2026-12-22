@@ -14,6 +14,28 @@ struct DelegateCommandTests {
         #expect(json["cwd"] as? String == "/src/app")
     }
 
+    @Test func theAgentIsAskedToBriefTheHelper() {
+        let brief = DelegateCommand.brief(template: "codex-reviewer", task: "Check calc.py\nand its tests")
+        #expect(brief.hasPrefix("Delegate this to a `codex-reviewer` helper:\n\nCheck calc.py\nand its tests\n"))
+        #expect(brief.contains(#"codex-reviewer "Parent: $HC_TERMINAL_ID. "#))
+        // Goes to the agent as a message: never read as the command again, a shell line or a slash command.
+        #expect(DelegateCommand.task(sending: brief) == nil)
+        // The chat shows what was asked for, not the instructions.
+        #expect(DelegateCommand.briefed(brief)?.template == "codex-reviewer")
+        #expect(DelegateCommand.briefed(brief)?.task == "Check calc.py\nand its tests")
+        #expect(DelegateCommand.briefed("Delegate this to a `w` helper:\n\nmy own words") == nil)
+        #expect(DelegateCommand.briefed("hello") == nil)
+        // Without a template name it isn't one of ours (and mustn't crash the chat that shows it).
+        #expect(DelegateCommand.briefed(DelegateCommand.brief(template: "", task: "x"))?.task == "x")
+        #expect(DelegateCommand.briefed("Delegate this to a ` helper:\n\nx\n\nIt can't see this conversation, so write its brief yourself: y") == nil)
+        #expect(DelegateCommand.asTyped(brief) == "/delegate Check calc.py\nand its tests")
+        #expect(DelegateCommand.asTyped("hello") == "hello")
+        #expect(TranscriptExport.markdown(items: [.init(id: "1", kind: .user(brief))], agent: "A").contains("/delegate Check calc.py"))
+        if let folder = ProcessInfo.processInfo.environment["BERGR_SHOTS"] {
+            try? brief.write(toFile: folder + "/brief.txt", atomically: true, encoding: .utf8)
+        }
+    }
+
     @Test func remoteParentRunsOnItsMachine() {
         let request = DelegateCommand.request(template: "w", task: "x", cwd: nil, name: "n", parent: "box/t7")
         #expect(request.on == "box")

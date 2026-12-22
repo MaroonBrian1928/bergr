@@ -143,6 +143,7 @@ struct RootView: View {
         case terminal(Pane)
     }
     @State private var showingMachines = false
+    @State private var phoneGuard = PhoneStackGuard()
 
     // Machines is already a push. Keep it below the terminal so Back restores the
     // same list, including its mode and scroll position. Agents open directly.
@@ -204,7 +205,8 @@ struct RootView: View {
     private var navigation: some View {
         if phoneStack {
             NavigationStack(path: phonePath) {
-                agents.navigationDestination(for: PhoneRoute.self) { route in
+                agents.background { PhoneStackFinder(stack: phoneGuard) }
+                    .navigationDestination(for: PhoneRoute.self) { route in
                     switch route {
                     case .machines:
                         machines
@@ -215,6 +217,7 @@ struct RootView: View {
                     }
                 }
             }
+            .onChange(of: phonePath.wrappedValue) { _, path in phoneGuard.expect(depth: path.count) }
         } else {
             splitView
         }
@@ -430,6 +433,8 @@ extension RootView {
         if beside == Pane(host: host, address: address) { beside = nil }
         selectedHost.wrappedValue = host
         Task { @MainActor in
+            // Opened while the last chat still slides away, the new page could come up empty.
+            if phoneStack { await phoneGuard.settled() }
             guard selectedHost.wrappedValue == host else { return }
             selection = Pane(host: host, address: address)
             compactColumn = .detail
