@@ -36,11 +36,16 @@ struct ReplyPayload: Equatable {
     /// Whether the terminal's screen shows the reply: the start of its first line, enough to
     /// tell it apart, on one row (a long reply wraps).
     static func onScreen(_ text: String, lines: [String]) -> Bool {
+        let probe = probe(text)
+        return !probe.isEmpty && lines.contains { $0.contains(probe) }
+    }
+
+    /// The words to look for. Every `/delegate` through the agent begins alike: its task tells it apart.
+    static func probe(_ text: String) -> String {
+        let text = DelegateCommand.briefed(text)?.task ?? text
         let first = text.split(separator: "\n", omittingEmptySubsequences: true).first
             .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
-        guard !first.isEmpty else { return false }
-        let probe = String(first.prefix(24))
-        return lines.contains { $0.contains(probe) }
+        return String(first.prefix(24))
     }
 }
 
@@ -398,7 +403,7 @@ struct ReplyEnvironment {
     /// Return pressed here proves nothing when the connection dropped, and a reply lost that way
     /// must go back into the reply field when the chat closes.
     private func confirmEntered(_ reply: ReplyDelivery, epoch: Int, env: ReplyEnvironment) async {
-        let probe = String(reply.text.prefix(24))
+        let probe = ReplyPayload.probe(reply.text)
         let end = ContinuousClock.now + .seconds(5)
         while ContinuousClock.now < end, reply.epoch == epoch {
             if reply.arrived(in: env.feedItems())
@@ -451,7 +456,8 @@ struct ReplyEnvironment {
     /// text sits in the agent's input, unsent. If after a moment the reply isn't in the
     /// conversation and its text is still on the input's last lines, Return again (twice at most).
     private func confirmEnter(_ reply: ReplyDelivery, epoch: Int, message: String, env: ReplyEnvironment) async {
-        let probe = String(message.replacingOccurrences(of: "\n", with: " ").prefix(24))
+        let probe = DelegateCommand.briefed(message) == nil
+            ? String(message.replacingOccurrences(of: "\n", with: " ").prefix(24)) : ReplyPayload.probe(message)
         guard probe.count >= 3 else { return }
         for _ in 0..<env.timing.confirmEnterTries {
             try? await Task.sleep(for: env.timing.confirmEnterWait)

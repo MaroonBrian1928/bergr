@@ -153,6 +153,7 @@ struct RootView: View {
             if let pane = visiblePane { path.append(.terminal(pane)) }
             return path
         }, set: { path in
+            phoneGuard.cancelOpening()
             showingMachines = path.first == .machines
             if case .terminal(let pane) = path.last {
                 selection = pane
@@ -218,6 +219,7 @@ struct RootView: View {
                 }
             }
             .onChange(of: phonePath.wrappedValue) { _, path in phoneGuard.expect(depth: path.count) }
+            .onDisappear { phoneGuard.stopChecking() }
         } else {
             splitView
         }
@@ -432,9 +434,8 @@ extension RootView {
         // Opening the conversation that's beside swaps it into the main pane.
         if beside == Pane(host: host, address: address) { beside = nil }
         selectedHost.wrappedValue = host
-        Task { @MainActor in
-            // Opened while the last chat still slides away, the new page could come up empty.
-            if phoneStack { await phoneGuard.settled() }
+        // Opened while the last chat still slides away, the new page could come up empty.
+        phoneGuard.whenSettled {
             guard selectedHost.wrappedValue == host else { return }
             selection = Pane(host: host, address: address)
             compactColumn = .detail

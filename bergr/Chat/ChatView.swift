@@ -423,7 +423,10 @@ struct ChatView: View {
     /// The conversation reads the feed in a view of its own: a streamed token runs that, not the
     /// whole chat (its bars, toolbar and the window's layout). The scroll view and its scroll
     /// modifiers are inside it, so they stay on the ScrollView itself.
-    private var conversationLayer: some View { Isolated { conversationContent() } }
+    private var conversationLayer: some View {
+        Isolated { conversationContent() }
+            .modifier(OpeningCover(feed: feed, color: palette.secondary))
+    }
     private var watcherLayer: some View { Isolated { feedWatcher } }
     @ViewBuilder private var placeholderLayer: some View {
         if search == nil { Isolated { placeholder } }
@@ -3697,6 +3700,75 @@ private struct QuestionCard: View {
     }
 }
 
+
+/// A chat opens on its saved copy, and what was missed since comes after. Until it's in, a spinner
+/// covers the list (laid out underneath), so the conversation appears once, where it ends. Without
+/// an answer for a while (no connection), the saved copy shows as it is.
+private struct OpeningCover: ViewModifier {
+    let feed: ChatFeed
+    let color: Color
+    @State private var shown = false
+    @State private var spinning = false
+    private static let limit = Duration.seconds(3)
+
+    func body(content: Content) -> some View {
+        let covered = !shown && feed.catchingUp
+        Cover(covered: covered || holding, spinning: spinning, color: color, content: content)
+            .onChange(of: feed.catchingUp, initial: true) { _, catching in
+                guard !shown else { return }
+                if catching { holding = true } else if holding {
+                    // One more moment: the new rows are laid out and scrolled to their end.
+                    Task { @MainActor [feed] in
+                        try? await Task.sleep(for: .milliseconds(120))
+                        if feed === self.feed, !feed.catchingUp { reveal() }
+                    }
+                } else if feed.caughtUp { shown = true }
+            }
+            // Another feed in the same chat (the agent was restarted) opens anew.
+            .onChange(of: ObjectIdentifier(feed)) {
+                shown = !feed.catchingUp && feed.caughtUp
+                holding = feed.catchingUp
+                spinning = false
+            }
+            .task(id: ObjectIdentifier(feed)) {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled else { return }
+                spinning = true
+                try? await Task.sleep(for: Self.limit)
+                if !Task.isCancelled { reveal() }
+            }
+    }
+
+    @State private var holding = false
+
+    private func reveal() {
+        guard !shown else { return }
+        withAnimation(.easeOut(duration: 0.18)) {
+            shown = true
+            holding = false
+        }
+    }
+
+    private struct Cover: View {
+        let covered: Bool
+        let spinning: Bool
+        let color: Color
+        let content: Content
+        var body: some View {
+            content
+                .opacity(covered ? 0 : 1)
+                .allowsHitTesting(!covered)
+                .accessibilityHidden(covered)
+                .overlay {
+                    if covered, spinning {
+                        ProgressView("Loading conversation…")
+                            .foregroundStyle(color)
+                            .accessibilityIdentifier("chat-loading")
+                    }
+                }
+        }
+    }
+}
 
 /// "Reading the conversation…", shown only if reading takes long enough to notice.
 /// A conversation that loads quickly shows nothing, instead of flashing the spinner for a moment.

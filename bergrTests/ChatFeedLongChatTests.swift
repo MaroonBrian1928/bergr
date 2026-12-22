@@ -84,6 +84,9 @@ struct ChatFeedLongChatTests {
         // Resume: only what's new arrives; what was there stays still.
         await cold.ingest(lines: [line(["t": "resume"]),
                                   line(["t": "msg", "id": "u1500", "role": "user", "text": "Later"])])
+        #expect(cold.items.last?.id == "a1499" && cold.catchingUp, "held until all of it is in")
+        await cold.ingest(lines: [line(["t": "ping"])])
+        #expect(!cold.catchingUp)
         #expect(cold.items.last?.id == "u1500")
         #expect(Set(cold.arrivedAt.keys) == ["u1500"])
         let arrived = cold.arrivedAt

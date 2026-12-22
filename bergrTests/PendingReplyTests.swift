@@ -13,6 +13,10 @@ struct PendingReplyTests {
     }
 
     @Test func absentOrEmptyIsNotOnScreen() {
+        // Two delegated tasks begin with the same words: only its own task counts.
+        let first = DelegateCommand.brief(template: "w", task: "Review the login"), second = DelegateCommand.brief(template: "w", task: "Fix the footer")
+        let shown = first.split(separator: "\n").map(String.init)
+        #expect(ReplyPayload.onScreen(first, lines: shown) && !ReplyPayload.onScreen(second, lines: shown))
         #expect(!ReplyPayload.onScreen("I am signed in", lines: ["> ", "idle"]))
         #expect(!ReplyPayload.onScreen("  \n", lines: ["anything"]))
     }

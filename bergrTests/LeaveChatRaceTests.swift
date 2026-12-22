@@ -62,6 +62,19 @@ struct LeaveChatRaceTests {
         #expect(Rig.count(top.view) > 2, "\(rig.state)")
     }
 
+    /// Two asked for while a page moves: the later one opens, whichever wait ends last.
+    @Test func theLatestOpenWins() async throws {
+        let rig = try Rig()
+        defer { rig.close() }
+        await Self.ms(2500)
+        rig.open(0, "t1"); await Self.ms(1400)
+        rig.nav()?.popViewController(animated: true)
+        await Self.ms(30)
+        rig.open(0, "t1"); rig.open(0, "t5"); await Self.ms(2000)
+        #expect(rig.nav()?.viewControllers.count == 2)
+        #expect(rig.nav()?.topViewController?.navigationItem.title != "claude", "\(rig.state)")
+    }
+
     /// A closed chat's page that stays behind, without its content, is taken away.
     @Test func leftOverPageGoes() async throws {
         let rig = try Rig()

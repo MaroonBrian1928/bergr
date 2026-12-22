@@ -619,6 +619,7 @@ final class ChatFeed {
         let (saved, events) = await read.value
         guard let saved, events.first?.type == "reset", items.isEmpty, phase == .loading else { return }
         trace = FirstPaintTrace(label: "snapshot")
+        catchingUp = true
         var saw = false
         for parsed in events {
             try? await handle(parsed, sawConversation: &saw) {}
@@ -644,8 +645,30 @@ final class ChatFeed {
     @ObservationIgnored private var lastHeard = Date.now
     @ObservationIgnored private var ready = false
 
+    /// The conversation shown is a saved copy, or what was missed is still coming: a chat that
+    /// opens now waits for it (see `ChatView.concealed`).
+    private(set) var catchingUp = false
+    /// What the helper sends between `reset` or `resume` and the `ping` after it. Applied in one
+    /// go: every change on its own laid the whole chat out again, dozens of times on opening.
+    @ObservationIgnored private var held: [ChatEvent]?
+    private static let neverHeld: Set<String> = ["reset", "resume", "need-source", "none", "error", "imagegone"]
+
+    private func applyHeld() async {
+        guard let events = held else { return }
+        held = nil
+        var saw = true
+        if caughtUp, events.contains(where: { ["msg", "tool", "plan", "image", "question", "blocked"].contains($0.type) }) {
+            // Swapped in by the ping, like a conversation read again: a few new messages arrive
+            // as live ones do, more than that just stand there.
+            building = items
+            caughtUp = false
+        }
+        for event in events { try? await handle(event, sawConversation: &saw) {} }
+    }
+
     func read(_ pipe: ExecPipe, launch: ChatHelperLaunch.Plan, writeTimeout: Duration = .seconds(45)) async throws {
         var sawConversation = false
+        held = nil
         // Splitting, JSON, base64 and markdown happen off the main actor; chunks are awaited one
         // at a time, so events keep their order.
         let parser = ChatChunkParser()
@@ -666,6 +689,10 @@ final class ChatFeed {
                 }
             }
         }
+        // Ended in the middle: what a resume brought so far is good (a re-read isn't, it stays hidden).
+        // Not by a reader that was replaced: what's held may be the new one's.
+        try Task.checkCancellation()
+        if held != nil, caughtUp { try await handle(ChatEvent(event: ["t": "ping"], type: "ping"), sawConversation: &sawConversation) {} }
     }
 
     /// One event from the helper (or from the saved copy, replayed when the chat opens).
@@ -673,7 +700,13 @@ final class ChatFeed {
                         needSource: () async throws -> Void) async throws {
         let event = parsed.event
         let type = parsed.type
+        if type == "ping" { await applyHeld() }
+        if held != nil, !Self.neverHeld.contains(type) {
+            held?.append(parsed)
+            return
+        }
         record(parsed)
+        if ["none", "error"].contains(type) || (type == "ping" && !replaying) { catchingUp = false }
             switch type {
             case "need-source":
                 try await needSource()
@@ -687,6 +720,8 @@ final class ChatFeed {
                 }
             case "resume":
                 ready = true
+                held = []
+                catchingUp = true
                 // Same conversation, only what follows the cursor is sent: what's on screen
                 // stays exactly as it is (no re-read, no swap).
                 sawConversation = true
@@ -728,6 +763,7 @@ final class ChatFeed {
                     usage = nil
                 }
                 phase = .live
+                held = []
             case "usage":
                 applyUsage(event)
             case "models":

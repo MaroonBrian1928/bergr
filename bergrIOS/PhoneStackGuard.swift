@@ -11,8 +11,29 @@ final class PhoneStackGuard {
 
     var animating: Bool { controller?.transitionCoordinator != nil }
 
-    /// Waits for a running push or pop to end (a finger may be holding it), at most `limit`.
-    func settled(limit: Duration = .seconds(2)) async {
+    private var opening: Task<Void, Never>?
+    /// The transition that ran when it was asked for: that one ending doesn't cancel it.
+    private weak var askedDuring: (any UIViewControllerTransitionCoordinator)?
+
+    /// Runs `open` once no page is moving. Only the latest: opening another chat, or going
+    /// anywhere else meanwhile (`cancelOpening`), drops an earlier one.
+    func whenSettled(_ open: @escaping @MainActor () -> Void) {
+        opening?.cancel()
+        askedDuring = controller?.transitionCoordinator
+        opening = Task { [weak self] in
+            await self?.settled()
+            if !Task.isCancelled { open() }
+        }
+    }
+
+    func cancelOpening() {
+        guard let running = controller?.transitionCoordinator, running !== askedDuring else { return }
+        opening?.cancel()
+    }
+
+    /// Waits for a running push or pop to end. A finger can hold one for long: `limit` is only for
+    /// a transition that never ends.
+    func settled(limit: Duration = .seconds(30)) async {
         let end = ContinuousClock.now + limit
         while animating, ContinuousClock.now < end, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(20))
@@ -22,16 +43,21 @@ final class PhoneStackGuard {
     /// After the open pages changed to `depth` above the list: takes off pages left over from before.
     func expect(depth: Int) {
         check?.cancel()
-        check = Task { [weak self] in
+        // This stack's pages only: turning or unfolding the phone makes another one.
+        let stack = controller
+        check = Task { [weak self, weak stack] in
             for wait in [0.6, 0.8, 1.6] {
                 try? await Task.sleep(for: .seconds(wait))
                 await self?.settled()
-                guard !Task.isCancelled, let controller = self?.controller, controller.transitionCoordinator == nil else { continue }
+                guard !Task.isCancelled, let controller = self?.controller, controller === stack else { return }
+                guard controller.transitionCoordinator == nil else { continue }
                 let pages = controller.viewControllers
                 if pages.count > depth + 1 { controller.popToViewController(pages[depth], animated: false) }
             }
         }
     }
+
+    func stopChecking() { check?.cancel() }
 }
 
 /// Finds the navigation controller for the guard, from the list at its root.

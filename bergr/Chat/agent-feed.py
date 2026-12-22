@@ -2566,6 +2566,22 @@ def cursor_of(tail):
 SHELL_MARKS = (b"backgroundTaskId", b"task-notification", b"Successfully stopped")
 
 
+def marked_lines(data):
+    """The lines with one of SHELL_MARKS, in order, without splitting the rest (it can be 100s of MB)."""
+    starts = set()
+    for mark in SHELL_MARKS:
+        at = data.find(mark)
+        while at >= 0:
+            starts.add(data.rfind(b"\n", 0, at) + 1)
+            end = data.find(b"\n", at)
+            at = data.find(mark, end) if end >= 0 else -1
+    out = []
+    for start in sorted(starts):
+        end = data.find(b"\n", start)
+        out.append(data[start:] if end < 0 else data[start:end])
+    return out
+
+
 def usage_before(source, path, offset, shells=None):
     """Reads what precedes a resume point, so the parser knows its tool calls, and returns the last usage.
     Background shells are followed through the whole of it: the app's cached chat can hold a shell
@@ -2585,7 +2601,7 @@ def usage_before(source, path, offset, shells=None):
         lines = data.split(b"\n")
         if start:
             lines = lines[1:]
-        early = [raw for raw in head.split(b"\n") if any(m in raw for m in SHELL_MARKS)]
+        early = marked_lines(head)
         for n, raw in enumerate(early + lines):
             try:
                 d = json.loads(raw)
@@ -2621,6 +2637,10 @@ def follow_jsonl(source):
                 # Same conversation as the app has: send only what follows its cursor.
                 tail.offset, tail.rest = CURSOR[1], b""
                 emit({"t": "resume"})
+                # The app holds back what was missed until the ping after it, and shows it at once;
+                # images follow the ping, as when a chat first opens.
+                STATE["need_ping"] = True
+                opening = True
                 shells = {}
                 usage = usage_before(source, now, CURSOR[1], shells)
                 if usage:

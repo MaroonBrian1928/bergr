@@ -1261,6 +1261,27 @@ class Resume(Stage2Support):
         msg, seen = h.until("msg")
         self.assertEqual(msg["id"], "u2.0")
         self.assertFalse(any(e["t"] in ("reset", "ping") for e in seen))
+        # The app shows what was missed on the ping right after it.
+        _, between = h.until("ping")
+        self.assertFalse(any(e["t"] in ("reset", "msg") for e in between))
+
+    def test_images_missed_follow_the_ping(self):
+        cursor = self.first_run()
+        path = os.path.join(self.home, ".claude", "projects", "-work", "sess-1.jsonl")
+        image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(PNG).decode()}}
+        with open(path, "a") as f:
+            f.write(json.dumps({"type": "user", "uuid": "u2", "message": {"content": [{"type": "text", "text": "look"}, image]}}) + "\n")
+        h = self.helper(self.ARGV + ["sess-1.jsonl", str(cursor["offset"])])
+        _, before = h.until("ping")
+        self.assertEqual([("data" in e) for e in before if e["t"] == "image"], [False])
+        full, _ = h.until("image")
+        self.assertIn("data", full)
+
+    def test_marked_lines_are_whole_lines_in_order(self):
+        ns = load("claude", self.home)
+        data = b'plain\n{"a":"task-notification backgroundTaskId"}\nx\n{"backgroundTaskId":1}\nlast Successfully stopped'
+        self.assertEqual(ns["marked_lines"](data), [raw for raw in data.split(b"\n") if any(m in raw for m in ns["SHELL_MARKS"])])
+        self.assertEqual(ns["marked_lines"](b"nothing here\n"), [])
 
     def reset_with(self, session, offset):
         h = self.helper(self.ARGV + [session, str(offset)])

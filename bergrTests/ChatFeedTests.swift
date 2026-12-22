@@ -186,11 +186,11 @@ struct ChatFeedProtocolTests {
 
     @Test func usageWaitsForCaughtUpAndRetainsSourceTime() async throws {
         let feed = ChatFeed()
-        _ = try await run(feed, lines: [reset,
-            #"{"t":"usage","used":1000,"observed_at":1799999000,"weekly":{"percent":95,"resets_at":1800000000}}"#])
-        #expect(feed.usage?.observedAt == Date(timeIntervalSince1970: 1_799_999_000))
+        let usage = #"{"t":"usage","used":1000,"observed_at":1799999000,"weekly":{"percent":95,"resets_at":1800000000}}"#
+        _ = try await run(feed, lines: [reset, usage])
         #expect(UsageReadings.currentUsage(feed) == nil)
-        _ = try await run(feed, lines: [#"{"t":"ping"}"#])
+        _ = try await run(feed, lines: [reset, usage, #"{"t":"ping"}"#])
+        #expect(feed.usage?.observedAt == Date(timeIntervalSince1970: 1_799_999_000))
         #expect(UsageReadings.currentUsage(feed)?.weekly?.percent == 95)
     }
 
