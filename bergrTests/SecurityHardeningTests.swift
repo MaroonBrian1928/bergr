@@ -94,11 +94,11 @@ struct SecurityHardeningTests {
         #expect(options[.expirationDate] as? Date == now.addingTimeInterval(600))
     }
 
-    // 7: the app switcher snapshot is covered.
-    @Test func privacyCoverWhenNotActive() {
-        #expect(PrivacyCover.covers(.inactive))
-        #expect(PrivacyCover.covers(.background))
-        #expect(!PrivacyCover.covers(.active))
+    // 7: the app switcher snapshot is covered; a moment's interruption isn't.
+    @Test func privacyCoverWhenAway() {
+        #expect(PrivacyCover.step(.background) == .show)
+        #expect(PrivacyCover.step(.inactive) == .wait)
+        #expect(PrivacyCover.step(.active) == .hide)
     }
     #endif
 }

@@ -217,6 +217,9 @@ final class KeyLibrary {
                 context = try await authorize(key)
                 if let context, generation == lockGeneration {
                     recentAuth = (context, .now, generation)
+                    #if os(iOS)
+                    NotificationCenter.default.post(name: .bergrUnlocked, object: nil)
+                    #endif
                 }
             }
         }

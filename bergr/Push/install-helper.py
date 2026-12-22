@@ -252,7 +252,7 @@ def uninstall():
     else:
         sh("systemctl", "--user", "disable", "--now", UNIT)
         files = [UNIT_PATH, BIN]
-    for f in files:
+    for f in files + [os.path.join(HOME, ".cache", "bergr", "bergr-notify.pyc")]:
         try:
             os.remove(f)
         except OSError:

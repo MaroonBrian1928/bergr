@@ -138,11 +138,13 @@ struct AgentsView: View {
                 }
                 CoreUpdateSection(sessions: sessions, hosts: hosts.hosts)
                 if byAttention { attentionSections(lists) } else { machineSections(lists) }
+                ClosedChatsSection(sessions: lists.map(\.session), open: open) { AttentionHeader(title: "Closed", count: nil) }
                 }
             }
             .lookRows()
         }
         .onAppear { shown = true }
+        .modifier(ClosedChatsLoader(sessions: lists.map(\.session)))
         #if DEBUG
         .modifier(CoreSheetPreview())
         #endif
@@ -372,9 +374,14 @@ struct AgentsView: View {
                 if showOlder {
                     ForEach(quiet) { entryRow($0) }
                 }
-                Button(showOlder ? "Hide older" : "Show \(quiet.count) older") {
-                    withAnimation { showOlder.toggle() }
+                HStack {
+                    Button(showOlder ? "Hide older" : "Show \(quiet.count) older") {
+                        withAnimation { showOlder.toggle() }
+                    }
+                    Spacer()
+                    if lists.contains(where: { TidyUp.reaches($0.session) }) { TidyUpButton(sessions: lists.map(\.session)) { Text("Tidy Up…") } }
                 }
+                .buttonStyle(.borderless)
                 .font(.footnote.weight(.semibold))
                 .selectionDisabled()
             } header: { AttentionHeader(title: "Older", count: nil) }
@@ -429,6 +436,7 @@ struct AgentsView: View {
             .contextMenu {
                 Button("Open", systemImage: "arrow.forward.circle") { open(host.id, terminal.address) }
                 MuteNotificationsButton(host: host.id, terminal: terminal)
+                KeepOpenButton(session: session, terminal: terminal)
                 if let openBeside {
                     Button("Open Beside", systemImage: "rectangle.split.2x1") {
                         openBeside(host.id, terminal.address)

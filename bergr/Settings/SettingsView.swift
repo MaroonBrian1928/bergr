@@ -254,8 +254,18 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.menu)
                     .frame(minHeight: 44)
+                    if let sessions, !hosts.isolated || debugFlag("bergr.demoTidy") {
+                        TidyUpButton(sessions: hosts.hosts.map { sessions.session(for: $0) }) {
+                            Label {
+                                Text("Tidy Up…").foregroundStyle(.primary)
+                            } icon: {
+                                SettingsIcon("archivebox.fill", color: .brown)
+                            }
+                        }
+                        .frame(minHeight: 44)
+                    }
                 } footer: {
-                    Text("Finished and idle agents untouched for longer don't count on the Lock Screen and widget, and fold away under Older in the list. Agents that need you or are working always show.")
+                    Text("Finished and idle agents untouched for longer don't count on the Lock Screen and widget, and fold away under Older in the list. Agents that need you or are working always show. Tidy Up closes the ones idle for days, to free memory on your computers.")
                 }
 
                 Section {

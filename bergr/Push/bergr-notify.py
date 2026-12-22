@@ -31,7 +31,7 @@ import urllib.parse
 import urllib.request
 
 # Bumped when the script changes; the app compares it with the installed copy to offer updates.
-VERSION = 33
+VERSION = 34
 CONFIG_PATH = os.path.expanduser("~/.config/bergr/push.json")
 # Windows: child processes (hc, curl, git) get no console window; the helper runs under pythonw.exe,
 # where each console child would otherwise flash a window.
@@ -992,7 +992,9 @@ def working_count(terms, background=None):
 BACKGROUND_CAP = 3 * 3600
 _TASK_NOTE = re.compile(r"((?:<task-id>[^<]+</task-id>\s*)+).*?<status>([^<]+)</status>", re.S)
 _TASK_ID = re.compile(r"<task-id>([^<]+)</task-id>")
+_BG_MARKS = (b"backgroundTaskId", b"agentId", b"task-id", b"Successfully stopped")
 _bg_cache = {}
+_bg_lock = threading.Lock()
 
 
 def background_tasks(lines, running=None):
@@ -1046,21 +1048,43 @@ def background_tasks(lines, running=None):
 
 
 def claude_background(pid, home=None, now=None):
-    """Whether this Claude Code still runs a background task started within BACKGROUND_CAP.
-    The whole conversation is read once (a task can start long before the turn ends), then only
-    what was added to it."""
+    """Whether this Claude Code still runs a background task started within BACKGROUND_CAP."""
     now = time.time() if now is None else now
+    with _bg_lock:
+        running = claude_tasks(pid, home)
+        return any(now - at < BACKGROUND_CAP for at in (running or {}).values())
+
+
+def claude_open_tasks(pid, home=None):
+    """claude_tasks for another thread: its own copy."""
+    with _bg_lock:
+        running = claude_tasks(pid, home)
+        return None if running is None else dict(running)
+
+
+def forget_background(pids):
+    """Drops what was kept for processes that are gone."""
+    with _bg_lock:
+        for key in [k for k in _bg_cache if k[0] not in pids]:
+            del _bg_cache[key]
+
+
+def claude_tasks(pid, home=None):
+    """The background tasks this Claude Code started and hasn't seen end ({task id: start time});
+    None when its conversation can't be read. The whole conversation is read once (a task can start
+    long before the turn ends), then only what was added to it. Line by line (v34): conversations
+    pass 100 MB, and one read whole took several times its size."""
     base = os.path.join(home or os.path.expanduser("~"), ".claude")
     key = (pid, home)
     try:
         with open(os.path.join(base, "sessions", f"{int(pid)}.json")) as f:
             sid = json.JSONDecoder().raw_decode(f.read().strip())[0].get("sessionId")
         if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", sid):
-            return False
+            return None
         path = glob.glob(os.path.join(base, "projects", "*", sid + ".jsonl"))[0]
         size = os.path.getsize(path)
     except (OSError, ValueError, TypeError, AttributeError, IndexError):
-        return False
+        return None
     cached = _bg_cache.get(key)
     if not cached or cached["path"] != path or size < cached["offset"]:
         cached = {"path": path, "offset": 0, "running": {}}
@@ -1069,13 +1093,15 @@ def claude_background(pid, home=None, now=None):
         try:
             with open(path, "rb") as f:
                 f.seek(cached["offset"])
-                data = f.read()
+                for raw in f:
+                    if not raw.endswith(b"\n"):
+                        break  # only whole lines; the rest is read next time
+                    if any(mark in raw for mark in _BG_MARKS):
+                        background_tasks([raw.decode("utf-8", "replace")], cached["running"])
+                    cached["offset"] += len(raw)
         except OSError:
-            return False
-        end = data.rfind(b"\n") + 1  # only whole lines; the rest is read next time
-        background_tasks(data[:end].decode("utf-8", "replace").split("\n"), cached["running"])
-        cached["offset"] += end
-    return any(now - at < BACKGROUND_CAP for at in cached["running"].values())
+            return None
+    return cached["running"]
 
 
 class KeepAwake:
@@ -1321,7 +1347,8 @@ def idle_delegate(term, terms, now, background=None):
     address = str(term.get("address") or "")
     if not address or "/" in address or term.get("state") != "live" or not reports_to_parent(term, terms):
         return False
-    if term.get("keep") is True or term.get("die_with_parent") is False:
+    if term.get("keep") is True or term.get("die_with_parent") is False \
+            or (term.get("labels") or {}).get(TIDY_KEEP) == "1":
         return False
     status, since = term["status"], term.get("status_ms")
     if status.get("state") not in ("done", "idle") or not isinstance(since, (int, float)) or since <= 0:
@@ -1911,7 +1938,8 @@ def alerts_for(prev_state, line, machine=""):
         alerts.append(alert)
 
     last = {a: s for a, s in last.items() if a in present}
-    sent = {k for k in sent if k[0] in present}
+    # A turn from long ago doesn't come back: only the latest ones are remembered.
+    sent = {k for k in sent if k[0] in present and k[1] > (last[k[0]][1] if isinstance(last[k[0]][1], int) else 0) - 50}
     return {"last": last, "sent": sent, "terms": terms}, alerts
 
 
@@ -2227,6 +2255,459 @@ def send_alert(cfg, title, body, address, host, jwt_cache, state=None, q=None, a
     return sent
 
 
+# Tidy up (v34): closes chats that have been idle for the hours chosen in Bergr (off by default), to
+# free their memory. The conversation stays on disk, and closed.json next to push.json says how to
+# reopen it. The choice is the machine's (tidy.json), not a phone's: several phones share a machine.
+# Whatever can't be told for sure leaves the chat open.
+TIDY_HOURS = (24, 72, 168)
+TIDY_KEEP = "bergr.keep"
+TIDY_QUIET = 3600
+TIDY_KEPT = 200
+CONVERSATION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{7,80}")
+
+
+def tidy_path(name, config_path=None):
+    return os.path.join(os.path.dirname(config_path or default_config_path()), name)
+
+
+def read_json(path, fallback):
+    """The file's JSON; `fallback` when there is no such file. Anything else raises."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return fallback
+
+
+def write_private(path, value):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump(value, f)
+    os.replace(tmp, path)
+
+
+class TidyLock:
+    """One at a time on this machine: the service, and what the phones run over SSH."""
+
+    def __init__(self, path=None, wait=30):
+        self.path, self.wait, self.file = path or tidy_path("tidy.lock"), wait, None
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+        self.file = open(self.path, "a+")
+        end = time.time() + self.wait
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    self.file.seek(0)
+                    msvcrt.locking(self.file.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except OSError:
+                if time.time() > end:
+                    self.file.close()
+                    raise RuntimeError("another tidy up is running")
+                time.sleep(0.2)
+
+    def __exit__(self, *_):
+        if os.name == "nt":
+            import msvcrt
+            self.file.seek(0)
+            msvcrt.locking(self.file.fileno(), msvcrt.LK_UNLCK, 1)
+        self.file.close()
+
+
+def tidy_hours(config_path=None):
+    try:
+        hours = read_json(tidy_path("tidy.json", config_path), {}).get("hours")
+    except (OSError, ValueError, AttributeError):
+        return 0
+    return hours if hours in TIDY_HOURS else 0
+
+
+def agent_kind(term):
+    app = _text((term.get("status") if isinstance(term.get("status"), dict) else {}).get("app")).lower()
+    return "claude" if app.startswith("claude") else "codex" if app.startswith("codex") \
+        else "antigravity" if app.startswith(("agy", "antigravity")) else None
+
+
+def process_files(pid):
+    """The files this process and its children have open."""
+    pids, kids = [pid], {}
+    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=10).stdout
+    for row in out.splitlines():
+        parts = row.split()
+        if len(parts) == 2:
+            kids.setdefault(int(parts[1]), []).append(int(parts[0]))
+    for p in pids:
+        pids += kids.get(p, [])
+    if not os.path.isdir("/proc"):
+        out = subprocess.run(["lsof", "-Fn", "-p", ",".join(map(str, pids))], capture_output=True, text=True, timeout=10).stdout
+        return [l[1:] for l in out.splitlines() if l.startswith("n")]
+    files = []
+    for p in pids:
+        try:
+            for fd in os.listdir(f"/proc/{p}/fd"):
+                files.append(os.readlink(f"/proc/{p}/fd/{fd}"))
+        except OSError:
+            pass
+    return files
+
+
+def codex_main(path):
+    try:
+        with open(path, "rb") as f:
+            meta = json.loads(f.readline()).get("payload") or {}
+    except (OSError, ValueError, AttributeError):
+        return False
+    return meta.get("thread_source") in (None, "user") and not meta.get("parent_thread_id") \
+        and "subagent" not in str(meta.get("source") or "")
+
+
+def conversation(term, home=None, files=process_files):
+    """(id, file) of the conversation this terminal's agent has open now; None unless there is exactly
+    one answer. An empty file name: nobody has written in it yet. What it was started with isn't enough: the agent can switch conversations."""
+    home = home or os.path.expanduser("~")
+    kind, fg = agent_kind(term), term.get("foreground") if isinstance(term.get("foreground"), dict) else {}
+    pid = fg.get("pid")
+    if not kind or not isinstance(pid, int):
+        return None
+    if kind == "claude":
+        try:
+            with open(os.path.join(home, ".claude", "sessions", f"{pid}.json"), encoding="utf-8") as f:
+                sid = json.JSONDecoder().raw_decode(f.read().strip())[0].get("sessionId")
+        except (OSError, ValueError, AttributeError):
+            return None
+        if not isinstance(sid, str) or not CONVERSATION_ID.fullmatch(sid):
+            return None
+        found = glob.glob(os.path.join(home, ".claude", "projects", "*", f"{sid}.jsonl"))
+        if not found and term.get("turn") == 0:
+            return sid, ""  # never used: nothing to keep
+        return (sid, found[0]) if len(found) == 1 else None
+    found = {}
+    opened = [f.replace("\\", "/") for f in files(pid)]
+    for path in opened:
+        name = os.path.basename(path)
+        if kind == "codex":
+            m = re.fullmatch(r"rollout-.*?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl", name)
+            if m and "/.codex/sessions/" in path and codex_main(path):
+                found[m.group(1)] = path
+        elif "/antigravity-cli/conversations/" in path:
+            m = re.fullmatch(r"([A-Za-z0-9_-]+)\.db(?:-wal|-shm)?", name)
+            if m and CONVERSATION_ID.fullmatch(m.group(1)):
+                found[m.group(1)] = os.path.join(os.path.dirname(path), m.group(1) + ".db")
+    if not found:
+        # Neither keeps its file open all the time: the id it was started with, if that conversation
+        # was still written to when the agent last finished (it can have switched to another since).
+        since = (term.get("status_ms") or 0) / 1000 - 600
+        argv = [str(x) for x in fg.get("argv") or []]
+        flags = ("resume",) if kind == "codex" else ("--conversation", "--resume", "-r")
+        ids = [b for a, b in zip(argv, argv[1:]) if a in flags and CONVERSATION_ID.fullmatch(b)]
+        if len(ids) == 1:
+            where = (".codex", "sessions", "*", "*", "*", f"rollout-*{ids[0]}.jsonl") if kind == "codex" \
+                else (".gemini", "antigravity-cli", "conversations", ids[0] + ".db")
+            for path in glob.glob(os.path.join(home, *where)):
+                if since > 0 and max(os.path.getmtime(p) for p in (path, path + "-wal") if os.path.exists(p)) >= since:
+                    found[ids[0]] = path
+    return next(iter(found.items())) if len(found) == 1 and os.path.isfile(next(iter(found.values()))) else None
+
+
+def typed_text(lines):
+    """Whether the agent's input line holds something not sent yet. (Another hint shown there also
+    counts, which only leaves the chat open.)"""
+    for line in reversed(lines[-14:]):
+        m = re.match(r"^[\s│┃|]*[❯›>]\s?(.*?)[\s│┃|]*$", line)
+        if m:
+            return m.group(1).strip() not in ("", "Ask Codex to do anything")
+    return False
+
+
+class Tidy:
+    """What may be closed, and closing it. The machine is asked anew each time."""
+
+    def __init__(self, run=_hc_run, home=None, config_path=None, now=time.time, files=process_files,
+                 background=claude_open_tasks, blocked=None):
+        self.run, self.home, self.config_path, self.now = lambda args: run(["hc"] + args), home, config_path, now
+        self.files, self.background, self.blocked = files, background, blocked or blocked_command
+        self.screens = {}  # address -> (digest, since)
+
+    def terminals(self):
+        """Every live terminal's full record; raises when herdr-core doesn't answer."""
+        listed = json.loads(self.run(["ls"]))["terminals"]
+        out = {}
+        for t in listed:
+            address = t.get("address")
+            if isinstance(address, str) and "/" not in address and t.get("state") == "live":
+                out[address] = json.loads(self.run(["get", address]))
+        return out
+
+    def scheduled(self):
+        items = read_json(scheduled_path(self.config_path), [])
+        return {i.get("address") for i in items if isinstance(i, dict)}
+
+    def screen(self, address):
+        return [l.rstrip() for l in self.run(["read", address]).splitlines()]
+
+    def verdict(self, term, terms, scheduled, hours):
+        """(why it stays open or None, its conversation)."""
+        status, since = term.get("status") if isinstance(term.get("status"), dict) else {}, term.get("status_ms")
+        address = term["address"]
+        if (term.get("labels") or {}).get(TIDY_KEEP) == "1":
+            return "kept open", None
+        if status.get("state") not in ("done", "idle"):
+            return "busy", None
+        if not isinstance(since, (int, float)) or since <= 0 or self.now() * 1000 - since < hours * 3600 * 1000:
+            return "recent", None
+        if any(t.get("parent") == address for t in terms.values()):
+            return "has helpers", None
+        if address in scheduled:
+            return "has a scheduled message", None
+        found = conversation(term, self.home, self.files)
+        if not found:
+            return "its conversation couldn't be identified", None
+        if agent_kind(term) == "claude":
+            tasks = self.background(term["foreground"]["pid"], self.home) if found[1] else {}
+            if tasks is None:
+                return "its background work couldn't be checked", None
+            # A shell that ended with an older Claude Code is never reported as over: after a week it is.
+            if any(self.now() - at < 7 * 86400 for at in tasks.values()):
+                return "has background work", None
+            if self.blocked(address):
+                return "waits for a permission", None
+        if typed_text(self.screen(address)):
+            return "has unsent text", None
+        return None, found
+
+    def survey(self, hours):
+        """{"close": [...], "skipped": [...]} for every idle agent of this machine."""
+        terms, scheduled = self.terminals(), self.scheduled()
+        close, skipped = [], []
+        for term in terms.values():
+            if not agent_kind(term):
+                continue
+            try:
+                why, found = self.verdict(term, terms, scheduled, hours)
+            except Exception as e:
+                why, found = f"couldn't be checked ({type(e).__name__})", None
+            if why in ("busy", "recent"):
+                continue
+            row = self.row(term, found)
+            (skipped if why else close).append(dict(row, why=why) if why else row)
+        close.sort(key=lambda r: r["idleSince"])
+        return {"close": close, "skipped": skipped}
+
+    @staticmethod
+    def row(term, found):
+        labels, status = term.get("labels") or {}, term["status"]
+        fg = term.get("foreground") or {}
+        return {"address": term["address"], "agent": agent_kind(term), "id": found[0] if found else "",
+                "file": found[1] if found else "", "folder": _text(fg.get("cwd")) or _text(term.get("cwd")),
+                "title": (_text(status.get("title")) or _text(term.get("title")))[:200],
+                "space": _text(labels.get("herdr.space")),
+                "codeMode": "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1" in " ".join(map(str, term.get("argv") or [])),
+                "idleSince": int(term.get("status_ms") or 0) // 1000}
+
+    def digest(self, address):
+        return hashlib.sha256("\n".join(self.screen(address)).encode("utf-8", "replace")).hexdigest()
+
+    def settled(self, address):
+        """For closing on its own: the screen also stood still for an hour (somebody may be reading or typing)."""
+        digest = self.digest(address)
+        seen = self.screens.get(address)
+        if not seen or seen[0] != digest:
+            self.screens[address] = seen = (digest, self.now())
+        return self.now() - seen[1] >= TIDY_QUIET
+
+    def closed(self):
+        """The closed chats, newest first, without those whose conversation is gone."""
+        rows = read_json(tidy_path("closed.json", self.config_path), [])
+        return [r for r in rows if isinstance(r, dict) and os.path.isfile(_text(r.get("file")))]
+
+    def reopened(self, rows):
+        """Those of these conversations that are open again (resumed on the machine itself, say)."""
+        ids, live = {r.get("id") for r in rows}, set()
+        for path in glob.glob(os.path.join(self.home or os.path.expanduser("~"), ".claude", "sessions", "*.json")):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    sid = json.JSONDecoder().raw_decode(f.read().strip())[0].get("sessionId")
+                if sid in ids and os.name != "nt":
+                    os.kill(int(os.path.basename(path)[:-5]), 0)
+                    live.add(sid)
+            except (OSError, ValueError, AttributeError):
+                pass
+        if ids - live:
+            try:
+                for term in self.terminals().values():
+                    fg = term.get("foreground") if isinstance(term.get("foreground"), dict) else {}
+                    live |= ids & {str(x) for x in fg.get("argv") or []}
+            except Exception:
+                pass
+        return live
+
+    def save(self, rows):
+        write_private(tidy_path("closed.json", self.config_path), rows[:TIDY_KEPT])
+
+    def claim(self, cid, claimed=True):
+        """Marks a closed chat as being opened again, so that no other device opens it too; False when
+        one did in the last two minutes or it's open. It stays listed until it's seen open."""
+        rows = self.closed()
+        row = next((r for r in rows if r.get("id") == cid), None)
+        if not row or claimed and (self.now() - (row.get("claimedAt") or 0) < 120 or cid in self.reopened([row])):
+            return False
+        row["claimedAt"] = self.now() if claimed else 0
+        self.save(rows)
+        return True
+
+    def close(self, wanted, hours, digests=None):
+        """Closes these ({address: conversation id}) if they still may be. Call it holding the lock.
+        Written down before the kill: a chat closed and not listed would look lost."""
+        closed, kept = [], []
+        for address, cid in wanted.items():
+            try:
+                terms = self.terminals()
+                term = terms.get(address)
+                why, found = self.verdict(term, terms, self.scheduled(), hours) if term and agent_kind(term) else ("gone", None)
+                if not why and found[0] != cid:
+                    why = "has another conversation now"
+                if not why and digests is not None and self.digest(address) != digests.get(address):
+                    why = "in use"
+                if why:
+                    kept.append({"address": address, "why": why})
+                    continue
+                row = dict(self.row(term, found), closedAt=int(self.now()))
+                before = self.closed()
+                if row["file"]:
+                    self.save([row] + [r for r in before if r.get("id") != cid])
+                try:
+                    self.run(["kill", address])
+                except Exception:
+                    # A kill that timed out may still have worked: only a chat still there is unlisted.
+                    if address in self.terminals():
+                        self.save(before)
+                        raise
+                closed.append(row)
+            except Exception as e:
+                kept.append({"address": address, "why": f"couldn't be closed ({type(e).__name__})"})
+        return {"closed": closed, "kept": kept}
+
+    def tick(self):
+        hours = tidy_hours(self.config_path)
+        if not hours:
+            self.screens = {}
+            return []
+        rows = self.survey(hours)["close"]
+        self.screens = {a: v for a, v in self.screens.items() if a in {r["address"] for r in rows}}
+        due = {r["address"]: r["id"] for r in rows if self.settled(r["address"])}
+        if not due:
+            return []
+        with TidyLock(tidy_path("tidy.lock", self.config_path)):
+            digests = {a: v[0] for a, v in self.screens.items()}
+            return self.close(due, hours, digests)["closed"] if tidy_hours(self.config_path) == hours else []
+
+
+def tidy_command(request, tidy=None):
+    """What Bergr asks over SSH: {"do": "status" | "survey" | "close" | "set" | "claim" | "release", ...}."""
+    tidy = tidy or Tidy()
+    do, hours = request.get("do"), request.get("hours")
+    if do in ("survey", "close") and hours not in TIDY_HOURS or do == "set" and hours not in (0,) + TIDY_HOURS:
+        raise ValueError("hours")
+    if do == "survey":
+        return tidy.survey(hours)
+    out = {}
+    if do != "status":
+        with TidyLock(tidy_path("tidy.lock", tidy.config_path)):
+            if do == "close":
+                out = tidy.close({str(k): str(v) for k, v in dict(request.get("chats") or {}).items()}, hours)
+            elif do == "set":
+                write_private(tidy_path("tidy.json", tidy.config_path), {"hours": hours})
+            elif do in ("claim", "release"):
+                out = {"claimed": tidy.claim(request.get("id"), do == "claim")}
+            else:
+                raise ValueError("do")
+    rows = tidy.closed()
+    live = tidy.reopened(rows) if rows else set()
+    if live:
+        with TidyLock(tidy_path("tidy.lock", tidy.config_path)):
+            tidy.save([r for r in tidy.closed() if r.get("id") not in live])
+    return dict(out, hours=tidy_hours(tidy.config_path), chats=[r for r in rows if r.get("id") not in live])
+
+
+LOG_MAX = 2 << 20
+TURNS_KEPT = 30 * 86400
+
+
+def trim_log(fd=2, most=LOG_MAX):
+    """Keeps the end of a log file nobody else trims (macOS: launchd writes stderr to one for good).
+    Only one opened for appending: elsewhere writing would go on at the old position."""
+    if os.name == "nt":
+        return False
+    import fcntl
+    import stat
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_size <= most or not fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_APPEND:
+        return False
+    path = os.path.expanduser("~/Library/Logs/bergr-notify.log") if fd == 2 else fd
+    if fd == 2 and not os.path.samestat(info, os.stat(path)):
+        return False
+    with open(path, "rb", closefd=fd == 2) as f:
+        f.seek(-most // 8, os.SEEK_END)
+        end = f.read().split(b"\n", 1)[-1]
+        os.ftruncate(fd, 0)
+        os.write(fd, end)
+    return True
+
+
+def forget_turns(live, config_path=None, now=None, git=_git):
+    """Drops the last-turn snapshots of terminals that ended over a month ago: their git refs keep
+    the files of that turn from ever being cleaned up."""
+    now, gone, live = time.time() if now is None else now, 0, {ref_name(a) for a in live}
+    for path in glob.glob(os.path.join(turns_dir(config_path), "*.json")):
+        name = os.path.basename(path)[:-5]
+        try:
+            if name in live or now - os.path.getmtime(path) < TURNS_KEPT:
+                continue
+            cwd = (read_json(path, {}) or {}).get("cwd")
+            if isinstance(cwd, str) and os.path.isdir(cwd):
+                if None in [git(cwd, ["update-ref", "-d", ref + name]) for ref in (TURN_REF, TURN_UNTRACKED_REF)]:
+                    continue
+            os.remove(path)
+            gone += 1
+        except (OSError, ValueError, AttributeError):
+            pass
+    return gone
+
+
+class TidyThread(threading.Thread):
+    EVERY = 600
+
+    def housekeep(self, tidy):
+        if trim_log():
+            log("trimmed this log")
+        gone = forget_turns(tidy.terminals())
+        if gone:
+            log(f"dropped the snapshots of {gone} ended terminals")
+
+    def run(self):
+        tidy, kept_at = Tidy(), 0
+        while True:
+            time.sleep(self.EVERY)
+            if time.time() - kept_at > 86400:
+                kept_at = time.time()
+                try:
+                    self.housekeep(tidy)
+                except Exception as e:
+                    log(f"housekeeping failed: {type(e).__name__}: {e}")
+            try:
+                for row in tidy.tick():
+                    log(f"closed {row['address']}: idle since {time.strftime('%Y-%m-%d %H:%M', time.localtime(row['idleSince']))}")
+            except Exception as e:
+                log(f"tidy up failed: {type(e).__name__}: {e}")
+
+
 def run():
     watcher = ConfigWatcher(default_config_path())
     jwt_cache = JwtCache()
@@ -2245,6 +2726,7 @@ def run():
     watchdog = Watchdog(host=host)
     shared = {"terms": {}}
     WatchdogThread(watcher, shared, watchdog, host, jwt_cache, answers_path).start()
+    TidyThread(daemon=True).start()
     while True:
         try:
             proc = subprocess.Popen(["hc", "events", "--json"], stdout=subprocess.PIPE,
@@ -2276,7 +2758,9 @@ def run():
                             check_health(cfg, host, jwt_cache, health_path, disk_reading(), battery_reading())
                         except Exception as e:
                             log(f"health check failed: {e}")
-                    awake.update(working_count(state.get("terms", {})), keep_awake_wanted(cfg))
+                    forget_background({(t.get("foreground") or {}).get("pid") for t in shared["terms"].values()})
+                    wanted = keep_awake_wanted(cfg)
+                    awake.update(working_count(state.get("terms", {})) if wanted else 0, wanted)
                     if time.time() - quiet_at >= QUIET_INTERVAL:
                         quiet_at = time.time()
                         try:
@@ -2311,11 +2795,41 @@ def run():
         time.sleep(RETRY_DELAY)
 
 
+def compiled_path(home=None):
+    return os.path.join(home or os.path.expanduser("~"), ".cache", "bergr", "bergr-notify.pyc")
+
+
+def restart_compiled(script, argv, path=None, replace=os.execv):
+    """Starts over from this script's bytecode, in the same process (v34). Compiling the script leaves
+    7 to 10 MB of the compiler's memory in the process for as long as it runs. Returns only when that
+    isn't possible: the service then runs as it is."""
+    if os.name == "nt" or not sys.executable or script.endswith(".pyc"):
+        return
+    path = path or compiled_path()
+    try:
+        import py_compile
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        py_compile.compile(script, cfile=path, doraise=True, invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+        replace(sys.executable, [sys.executable, "-I", path] + argv)
+    except Exception as e:
+        log(f"running from source: {type(e).__name__}: {e}")
+
+
 def main(argv):
     windows_setup()
     if "--version" in argv:
         print(VERSION)
         return 0
+    if "--tidy" in argv:
+        # Over SSH PATH is often the bare one, without hc.
+        os.environ["PATH"] = os.pathsep.join([os.path.expanduser("~/.local/bin"), os.environ.get("PATH", ""),
+                                              "/opt/homebrew/bin", "/usr/local/bin"])
+        try:
+            answer = tidy_command(json.loads(base64.b64decode(argv[argv.index("--tidy") + 1])))
+        except Exception as e:
+            answer = {"error": f"{type(e).__name__}: {e}"[:200]}
+        print("bergr-tidy " + json.dumps(answer))
+        return 1 if "error" in answer else 0
     if "--test" in argv:
         cfg = ConfigWatcher(default_config_path()).get()
         if cfg is None:
@@ -2323,6 +2837,7 @@ def main(argv):
         sent = send_alert(cfg, "Bergr test", "Push alerts work", "test", socket.gethostname(), JwtCache())
         log(f"test alert sent {sent} time(s)")
         return 0 if sent else 1
+    restart_compiled(__file__, argv)
     run()
     return 0
 

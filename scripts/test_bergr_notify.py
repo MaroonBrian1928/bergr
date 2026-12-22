@@ -1433,6 +1433,268 @@ class ScheduledSendTests(unittest.TestCase):
         self.assertEqual(notify.run_scheduled(self.path, "mac", runner=lambda a: "", now=1), [])
 
 
+class TidyTests(unittest.TestCase):
+    NOW = 1_800_000_000.0
+    SID = "0030aaea-8a1b-4482-8889-9a946e2fc16e"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = tmp.name
+        self.config = os.path.join(self.home, "push.json")
+        os.makedirs(os.path.join(self.home, ".claude", "sessions"))
+        os.makedirs(os.path.join(self.home, ".claude", "projects", "-work"))
+        self.session(self.SID)
+        self.transcript = os.path.join(self.home, ".claude", "projects", "-work", self.SID + ".jsonl")
+        with open(self.transcript, "w") as f:
+            f.write("{}\n")
+        self.screen, self.terms, self.killed, self.kill_fails = ["❯ "], {"t1": self.term()}, [], None
+        self.files, self.tasks, self.blocked = [], {}, None
+
+    def session(self, sid):
+        with open(os.path.join(self.home, ".claude", "sessions", "77.json"), "w") as f:
+            json.dump({"sessionId": sid}, f)
+
+    def term(self, hours=80, state="done", app="claude-code", **more):
+        return {"address": "t1", "state": "live", "turn": 4, "keep": True, "labels": {"herdr.space": "sp1"},
+                "status": {"app": app, "state": state, "title": "Fix the login"}, "cwd": "/work",
+                "status_ms": int((self.NOW - hours * 3600) * 1000), "foreground": {"pid": 77, "cwd": "/work/app"}, **more}
+
+    def run_hc(self, args):
+        self.assertEqual(args[0], "hc")
+        if args[1] == "ls":
+            return json.dumps({"terminals": [{"address": a, "state": "live"} for a in self.terms]})
+        if args[1] == "get":
+            return json.dumps(self.terms[args[2]])
+        if args[1] == "read":
+            return "\n".join(self.screen)
+        self.assertEqual(args[1], "kill")
+        if self.kill_fails:
+            if self.kill_fails == "but gone":
+                del self.terms[args[2]]
+            raise RuntimeError("timeout")
+        self.killed.append(args[2])
+        del self.terms[args[2]]
+        return ""
+
+    def tidy(self):
+        return notify.Tidy(run=self.run_hc, home=self.home, config_path=self.config, now=lambda: self.NOW,
+                           files=lambda pid: self.files, background=lambda pid, home: self.tasks,
+                           blocked=lambda a: self.blocked)
+
+    def why(self):
+        s = self.tidy().survey(72)
+        return s["skipped"][0]["why"] if s["skipped"] else "close" if s["close"] else None
+
+    def test_an_idle_chat_may_close(self):
+        row = self.tidy().survey(72)["close"][0]
+        self.assertEqual((row["id"], row["folder"], row["title"], row["space"]), (self.SID, "/work/app", "Fix the login", "sp1"))
+
+    def test_leaves_what_is_in_use(self):
+        for term in (self.term(hours=71), self.term(state="working"), self.term(state="blocked"), self.term(state="error"),
+                     dict(self.term(), status_ms=None), self.term(app="zsh")):
+            self.terms = {"t1": term}
+            self.assertIsNone(self.why())
+        self.terms = {"t1": dict(self.term(), labels={"bergr.keep": "1"})}
+        self.assertEqual(self.why(), "kept open")
+        self.terms = {"t1": self.term(), "t2": {"address": "t2", "state": "live", "parent": "t1"}}
+        self.assertEqual(self.why(), "has helpers")
+        self.terms = {"t1": self.term()}
+        self.screen = ["│ ❯ half a thought │", "  Opus"]
+        self.assertEqual(self.why(), "has unsent text")
+        self.screen = ["› Ask Codex to do anything"]
+        self.assertEqual(self.why(), "close")
+        self.blocked = "git push"
+        self.assertEqual(self.why(), "waits for a permission")
+
+    def test_what_cannot_be_checked_stays_open(self):
+        self.tasks = None
+        self.assertIn("couldn't be checked", self.why())
+        self.tasks = {"b1": self.NOW - 86400}
+        self.assertEqual(self.why(), "has background work")
+        self.tasks = {}
+        with open(os.path.join(self.home, "scheduled.json"), "w") as f:
+            f.write("{broken")
+        with self.assertRaises(ValueError):
+            self.tidy().survey(72)
+        with open(os.path.join(self.home, "scheduled.json"), "w") as f:
+            json.dump([{"address": "t1"}], f)
+        self.assertEqual(self.why(), "has a scheduled message")
+        os.remove(os.path.join(self.home, "scheduled.json"))
+        os.remove(self.transcript)
+        self.assertIn("couldn't be identified", self.why())
+
+    def test_closes_and_lists(self):
+        out = self.tidy().close({"t1": self.SID}, 72)
+        self.assertEqual(([r["id"] for r in out["closed"]], out["kept"], self.killed), ([self.SID], [], ["t1"]))
+        self.assertEqual([r["id"] for r in self.tidy().closed()], [self.SID])
+        self.assertEqual(os.stat(os.path.join(self.home, "closed.json")).st_mode & 0o777, 0o600)
+        os.remove(os.path.join(self.home, ".claude", "sessions", "77.json"))
+        self.assertEqual(len(notify.tidy_command({"do": "status"}, self.tidy())["chats"]), 1)
+        self.terms = {"t5": dict(self.term(), address="t5", foreground={"argv": ["claude", "--resume", self.SID]})}
+        self.assertEqual(notify.tidy_command({"do": "status"}, self.tidy())["chats"], [], "open again")
+        self.terms = {}
+        self.assertEqual(notify.tidy_command({"do": "status"}, self.tidy())["chats"], [], "seen open: off the list")
+
+    def test_only_one_device_opens_it_again(self):
+        self.tidy().close({"t1": self.SID}, 72)
+        os.remove(os.path.join(self.home, ".claude", "sessions", "77.json"))
+        ask = lambda do: notify.tidy_command({"do": do, "id": self.SID}, self.tidy())
+        first, second = ask("claim"), ask("claim")
+        self.assertEqual((first["claimed"], second["claimed"], len(second["chats"])), (True, False, 1))
+        ask("release")
+        self.assertTrue(ask("claim")["claimed"])
+        self.NOW += 200
+        self.assertTrue(ask("claim")["claimed"], "it never came up")
+        self.assertFalse(notify.tidy_command({"do": "claim", "id": "nope"}, self.tidy())["claimed"])
+
+    def test_a_screen_that_changes_at_the_last_moment(self):
+        out = self.tidy().close({"t1": self.SID}, 72, {"t1": "another"})
+        self.assertEqual((out["kept"], self.killed), ([{"address": "t1", "why": "in use"}], []))
+
+    def test_never_used_closes_without_a_record(self):
+        os.remove(self.transcript)
+        self.terms = {"t1": dict(self.term(), turn=0)}
+        self.assertEqual(len(self.tidy().close({"t1": self.SID}, 72)["closed"]), 1)
+        self.assertEqual(self.tidy().closed(), [])
+
+    def test_changed_since_the_list_was_shown(self):
+        self.session("ffffaaea-8a1b-4482-8889-9a946e2fc16e")
+        self.assertEqual(self.tidy().close({"t1": self.SID, "t9": "x"}, 72)["closed"], [])
+        self.terms = {"t1": self.term(state="working")}
+        self.assertEqual(self.tidy().close({"t1": self.SID}, 72)["kept"], [{"address": "t1", "why": "busy"}])
+        self.assertEqual(self.killed, [])
+
+    def test_a_failed_kill_is_not_listed_but_a_late_one_is(self):
+        self.kill_fails = "still there"
+        self.assertEqual(self.tidy().close({"t1": self.SID}, 72)["closed"], [])
+        self.assertEqual(self.tidy().closed(), [])
+        self.kill_fails = "but gone"
+        self.assertEqual(len(self.tidy().close({"t1": self.SID}, 72)["closed"]), 1)
+        self.assertEqual(len(self.tidy().closed()), 1)
+
+    def test_on_its_own_only_when_on_and_the_screen_stood_still(self):
+        tidy = self.tidy()
+        self.assertEqual(tidy.tick(), [])
+        notify.tidy_command({"do": "set", "hours": 72}, tidy)
+        self.assertEqual(tidy.tick(), [])
+        self.NOW += 3000
+        self.screen = ["reading", "❯ "]
+        self.assertEqual(tidy.tick(), [])
+        self.NOW += 3000
+        self.assertEqual(tidy.tick(), [])
+        self.NOW += 700
+        self.assertEqual([r["address"] for r in tidy.tick()], ["t1"])
+
+    def test_codex_and_antigravity_conversations(self):
+        cid = "01a26c29-e3ef-75f0-92d4-3e3260e4f63e"
+        folder = os.path.join(self.home, ".codex", "sessions", "2026", "12", "01")
+        os.makedirs(folder)
+        main, sub = (os.path.join(folder, f"rollout-2026-12-01T10-00-00-{i}.jsonl") for i in (cid, cid.replace("01a2", "01a3")))
+        for path, meta in ((main, {}), (sub, {"thread_source": "subagent"})):
+            with open(path, "w") as f:
+                f.write(json.dumps({"payload": meta}) + "\n")
+        codex = dict(self.term(app="codex"), foreground={"pid": 5, "argv": ["codex", "resume", cid]})
+        find = lambda term, files: notify.conversation(term, self.home, lambda pid: files)
+        self.assertEqual(find(codex, [main, sub]), (cid, main))
+        self.assertIsNone(find(codex, []), "not written to when it last finished: it may have switched")
+        os.utime(main, (self.NOW - 80 * 3600, self.NOW - 80 * 3600))
+        self.assertEqual(find(codex, []), (cid, main))
+        self.assertIsNone(find(self.term(app="codex"), []))
+        folder = os.path.join(self.home, ".gemini", "antigravity-cli", "conversations")
+        os.makedirs(folder)
+        db = os.path.join(folder, cid + ".db")
+        open(db, "w").close()
+        self.assertEqual(find(self.term(app="antigravity"), [db, db + "-wal"]), (cid, db))
+        self.assertIsNone(find(self.term(app="antigravity"), [db, os.path.join(folder, "20771c16-775d.db")]))
+
+    def test_rejects_other_requests(self):
+        for request in ({"do": "survey", "hours": 1}, {"do": "close", "hours": 0}, {"do": "set", "hours": 5}, {"do": "x"}):
+            with self.assertRaises(ValueError):
+                notify.tidy_command(request, self.tidy())
+
+
+class HousekeepingTests(unittest.TestCase):
+    def test_trims_only_a_long_appended_log(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "log")
+            for flags, trimmed in ((os.O_APPEND, True), (0, False)):
+                with open(path, "w") as f:
+                    f.write("a line\n" * 1000)
+                fd = os.open(path, os.O_RDWR | flags)
+                self.assertFalse(notify.trim_log(fd, 100_000))
+                self.assertEqual(notify.trim_log(fd, 4000), trimmed)
+                os.close(fd)
+                self.assertEqual(os.path.getsize(path) <= 500, trimmed)
+            with open(path) as f:
+                self.assertEqual(set(f), {"a line\n"})
+
+    def test_drops_old_snapshots_of_ended_terminals(self):
+        with tempfile.TemporaryDirectory() as d:
+            config, repo = os.path.join(d, "push.json"), os.path.join(d, "repo")
+            run = lambda *a: subprocess.run(["git", "-C", repo, *a], check=True, capture_output=True, text=True).stdout
+            os.makedirs(repo)
+            run("init", "-q")
+            run("-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "--allow-empty", "-m", "x")
+            for a in ("t1", "t2"):
+                self.assertTrue(notify.record_turn_baseline(a, repo, config, timeout=10))
+            now = os.path.getmtime(os.path.join(notify.turns_dir(config), "t1.json"))
+            self.assertEqual(notify.forget_turns({}, config, now + 86400), 0)
+            self.assertEqual(notify.forget_turns({"t2"}, config, now + 31 * 86400), 1)
+            refs = run("for-each-ref", "--format=%(refname)")
+            self.assertNotIn("/t1", refs)
+            self.assertEqual(refs.count("/t2"), 2)
+
+    def test_remembers_only_recent_turns(self):
+        state = notify.initial_state()
+        def line(turn, st):
+            return json.dumps({"terminals": [{"address": "t1", "state": "live", "turn": turn, "status": {"state": st, "app": "codex"}}]})
+        with mock.patch.object(notify, "turn_stat", lambda *a: None), mock.patch.object(notify, "blocked_command", lambda a: None):
+            for turn in range(1, 200):
+                state, _ = notify.alerts_for(state, line(turn, "working"))
+                state, alerts = notify.alerts_for(state, line(turn, "done"))
+                self.assertEqual(len(alerts), 1)
+            state, _ = notify.alerts_for(state, line(199, "working"))
+            self.assertEqual(notify.alerts_for(state, line(199, "done"))[1], [])
+        self.assertLessEqual(len(state["sent"]), 50)
+
+
+class TranscriptMemoryTests(unittest.TestCase):
+    def test_restarts_from_bytecode_that_runs(self):
+        with tempfile.TemporaryDirectory() as home:
+            path, calls = os.path.join(home, "c", "n.pyc"), []
+            notify.restart_compiled(SCRIPT, ["--version"], path, lambda exe, args: calls.append(args))
+            out = subprocess.run(calls[0], capture_output=True, text=True, timeout=30).stdout
+            self.assertEqual(out.strip(), str(notify.VERSION))
+            notify.restart_compiled(path, [], path, lambda *a: self.fail("already compiled"))
+            notify.restart_compiled(os.path.join(home, "gone.py"), [], path, lambda *a: self.fail("nothing to run"))
+
+    def test_a_long_conversation_is_not_read_whole(self):
+        import tracemalloc
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, ".claude", "sessions"))
+            os.makedirs(os.path.join(home, ".claude", "projects", "p"))
+            with open(os.path.join(home, ".claude", "sessions", "88.json"), "w") as f:
+                f.write('{"sessionId": "long"}')
+            started = {"timestamp": "2026-12-01T10:00:00Z", "toolUseResult": {"backgroundTaskId": "b1"}}
+            path = os.path.join(home, ".claude", "projects", "p", "long.jsonl")
+            with open(path, "w") as f:
+                f.write(json.dumps(started) + "\n")
+                for _ in range(200):
+                    f.write("x" * 100_000 + "\n")
+                f.write('{"half')
+            tracemalloc.start()
+            self.assertEqual(list(notify.claude_tasks(88, home)), ["b1"])
+            peak = tracemalloc.get_traced_memory()[1]
+            tracemalloc.stop()
+            self.assertLess(peak, 2_000_000)
+            with open(path, "a") as f:
+                f.write('": 1}\n' + json.dumps(dict(started, toolUseResult={"backgroundTaskId": "b2"})) + "\n")
+            self.assertEqual(list(notify.claude_tasks(88, home)), ["b1", "b2"])
+            notify.forget_background({1})
+            self.assertNotIn((88, home), notify._bg_cache)
+
+
 class EndDelegatedTests(unittest.TestCase):
     ON = {"devices": [{"prefs": {"endDelegated": True}}]}
     NOW = 1_000_000.0
